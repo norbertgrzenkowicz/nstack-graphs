@@ -1,0 +1,379 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createEngine, replay } from './engine.mjs'
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
+  const original = process.env.NSTACK_GRAPH_WORKERS
+  const timeout = process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS
+  delete process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS
+  const engines = []
+  delete process.env.NSTACK_GRAPH_WORKERS
+  t.after(() => {
+    for (const engine of engines) engine.close()
+    if (timeout === undefined) delete process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS
+    else process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS = timeout
+    if (original === undefined) delete process.env.NSTACK_GRAPH_WORKERS
+    else process.env.NSTACK_GRAPH_WORKERS = original
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const open = (routes) => {
+    process.env.NSTACK_GRAPH_WORKERS = JSON.stringify(routes ?? {})
+    const engine = createEngine(dir)
+    engines.push(engine)
+    return engine
+  }
+  return { dir, open }
+}
+
+async function settled(engine, { id }) {
+  const end = Date.now() + 5000
+  while (Date.now() < end) {
+    const run = engine.get(id)
+    if (run.status !== 'running') return run
+    await delay(10)
+  }
+  assert.fail('Run did not settle')
+}
+
+function graph(nodes, edges = []) {
+  return {
+    id: 'g',
+    version: 1,
+    nodes: nodes.map(([id, kind, prompt, model]) => ({ id, kind, prompt, model })),
+    edges: edges.map(([source, target]) => ({ source, target })),
+  }
+}
+
+test('parallel branches, durable decisions, gate retry, snapshot and replay', (t) => {
+  const { open } = fixture(t)
+  const first = open()
+  const g = graph(
+    [
+      ['ship', 'approval'],
+      ['review', 'review'],
+      ['a', 'agent'],
+      ['b', 'agent'],
+    ],
+    [
+      ['a', 'review'],
+      ['b', 'review'],
+      ['review', 'ship'],
+    ],
+  )
+  const initial = first.start(g, 'Build')
+  g.version++
+  assert.equal(initial.steps.a.status, 'waiting')
+  assert.equal(initial.steps.b.status, 'waiting')
+  const engine = open()
+  const act = (action, nodeId, output) =>
+    engine.action(initial.id, {
+      action,
+      nodeId,
+      output,
+      attempt: engine.get(initial.id).steps[nodeId]?.attempts,
+    })
+  assert.equal(act('pass', 'b', 'B').steps.review.status, 'pending')
+  assert.throws(() => act('pass', 'review', 'skip'), /pending/)
+  assert.equal(act('pass', 'a', 'A').steps.review.status, 'waiting')
+  assert.throws(() => act('pass', 'review', ' '), /evidence/)
+  const failure = act('fail', 'review', 'Regression')
+  assert.equal(failure.status, 'failed')
+  assert.equal(act('retry', 'review').steps.review.attempts, 2)
+  assert.equal(act('pass', 'review', 'Verified').steps.ship.status, 'waiting')
+  const done = act('pass', 'ship', 'Approved')
+  assert.equal(done.status, 'passed')
+  assert.equal(done.graph.version, 1)
+  assert.deepEqual(replay(done, failure.events.length), failure)
+  assert.deepEqual(replay(done), done)
+  assert.deepEqual(first.get(done.id), done)
+  assert.deepEqual(engine.list('other'), [])
+  assert.equal(first.start(g, 'Again').id, engine.list('g')[0].id)
+  assert.throws(() => act('cancel'), /passed/)
+})
+
+test('cancel and resume preserve evidence, attempts and blocked dependents', (t) => {
+  const engine = fixture(t).open()
+  const { id } = engine.start(
+    graph(
+      [
+        ['a', 'note', 'First'],
+        ['b', 'agent'],
+        ['c', 'approval'],
+      ],
+      [
+        ['a', 'b'],
+        ['b', 'c'],
+      ],
+    ),
+    'Task',
+  )
+  const cancelled = engine.action(id, { action: 'cancel' })
+  assert.equal(cancelled.status, 'cancelled')
+  assert.equal(cancelled.steps.b.status, 'cancelled')
+  assert.throws(() => engine.action(id, { action: 'pass', nodeId: 'b', output: 'ok' }), /cancelled/)
+  const run = engine.action(id, { action: 'resume' })
+  assert.equal(run.steps.a.output, 'First')
+  assert.equal(run.steps.b.status, 'waiting')
+  assert.equal(run.steps.b.attempts, 1)
+  assert.equal(run.steps.c.status, 'pending')
+})
+
+test('only explicit deterministic checks run; prose tests require evidence', (t) => {
+  const engine = fixture(t).open()
+  const run = engine.start(
+    graph(
+      [
+        ['empty', 'test'],
+        ['note', 'note', 'artifact'],
+        ['match', 'test', 'contains: art'],
+        ['miss', 'test', 'contains: missing'],
+        ['manual', 'test', 'Exercise user paths'],
+      ],
+      [
+        ['note', 'match'],
+        ['note', 'miss'],
+      ],
+    ),
+    'Task',
+  )
+  assert.equal(run.steps.empty.status, 'passed')
+  assert.equal(run.steps.match.status, 'passed')
+  assert.equal(run.steps.manual.status, 'waiting')
+  assert.equal(run.steps.miss.status, 'failed')
+  assert.equal(run.status, 'failed')
+})
+
+test('rejects invalid graphs before saving', (t) => {
+  const engine = fixture(t).open()
+  const nodes = [
+    ['a', 'agent'],
+    ['b', 'test'],
+  ]
+  for (const g of [
+    graph([]),
+    graph([...nodes, nodes[0]]),
+    graph(nodes, [['unknown', 'b']]),
+    graph(nodes, [
+      ['a', 'b'],
+      ['b', 'a'],
+    ]),
+    graph([['a', 'shell']]),
+  ]) {
+    assert.throws(() => engine.start(g, 'Task'))
+  }
+  assert.deepEqual(engine.list(), [])
+})
+
+test('real local executables run concurrently, receive JSON, retry and stop at approval', async (t) => {
+  const { dir, open } = fixture(t)
+  const path = join(dir, 'test worker')
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const { node, task, inputs, attempt } = JSON.parse(fs.readFileSync(0, 'utf8'))
+const prefix = ${JSON.stringify(dir)} + '/'
+fs.writeFileSync(prefix + node.id, '')
+const end = Date.now() + 3000
+while (!fs.existsSync(prefix + (node.id === 'a' ? 'b' : 'a'))) {
+  if (Date.now() > end) process.exit(2)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+}
+if (node.id === 'a' && attempt === 1) {
+  console.error('retry me')
+  process.exit(1)
+}
+console.log(JSON.stringify([task, node.prompt, inputs]))
+`,
+    { mode: 0o700 },
+  )
+  assert.throws(() => open({ local: 'relative' }), /absolute/)
+  const engine = open({ local: path })
+  const task = '$(echo hello); *'
+  const initial = engine.start(
+    graph(
+      [
+        ['input', 'note', 'artifact'],
+        ['a', 'agent', 'a', 'local'],
+        ['b', 'agent', task, 'local'],
+        ['gate', 'approval', '', 'local'],
+        ['other', 'agent', '', path],
+      ],
+      [
+        ['input', 'a'],
+        ['input', 'b'],
+        ['a', 'gate'],
+        ['b', 'gate'],
+      ],
+    ),
+    task,
+  )
+  assert.equal(initial.status, 'running')
+  assert.equal(initial.steps.a.status, 'running')
+  assert.equal(initial.steps.b.status, 'running')
+  const run = await settled(engine, initial)
+  assert.equal(run.steps.a.output, 'retry me')
+  assert.deepEqual(JSON.parse(run.steps.b.output), [task, task, { input: 'artifact' }])
+  assert.equal(run.steps.other.status, 'waiting')
+  const retry = await settled(engine, engine.action(run.id, { action: 'retry', nodeId: 'a' }))
+  assert.equal(retry.steps.a.status, 'passed')
+  assert.equal(retry.steps.a.attempts, 2)
+  assert.equal(retry.steps.b.attempts, 1)
+  assert.equal(retry.steps.gate.status, 'waiting')
+})
+
+test('a concurrent cancellation wins over late worker results without rerunning on resume', async (t) => {
+  const { dir, open } = fixture(t)
+  const path = join(dir, 'cancel.mjs')
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+import { createEngine } from ${JSON.stringify(new URL('./engine.mjs', import.meta.url).href)}
+import { readFileSync } from 'node:fs'
+const engine = createEngine(${JSON.stringify(dir)})
+const { runId } = JSON.parse(readFileSync(0, 'utf8'))
+engine.action(runId, { action: 'cancel' })
+engine.close()
+console.log('late result')
+`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: path })
+  const run = await settled(engine, engine.start(graph([['a', 'agent', '', 'local']]), 'Task'))
+  assert.equal(run.status, 'cancelled')
+  const resumed = engine.action(run.id, { action: 'resume' })
+  assert.equal(resumed.steps.a.status, 'waiting')
+  assert.equal(resumed.steps.a.attempts, 1)
+  assert.match(resumed.steps.a.output, /Interrupted/)
+})
+
+test('restart invalidates the branch and joined gates, retaining previous evidence and attempts', (t) => {
+  const engine = fixture(t).open()
+  const { id } = engine.start(
+    graph(
+      [
+        ['a', 'agent'],
+        ['b', 'agent'],
+        ['check', 'test', 'contains: good'],
+        ['gate', 'approval'],
+      ],
+      [
+        ['a', 'check'],
+        ['check', 'gate'],
+        ['b', 'gate'],
+      ],
+    ),
+    'Task',
+  )
+  const act = (action, nodeId, output) =>
+    engine.action(id, { action, nodeId, output, attempt: engine.get(id).steps[nodeId].attempts })
+  assert.throws(() => act('restart', 'a'), /waiting/)
+  act('pass', 'b', 'B')
+  const failed = act('pass', 'a', 'bad')
+  assert.equal(act('restart', 'check').steps.check.status, 'failed')
+  const reset = act('restart', 'a', 'fix input')
+  assert.equal(reset.steps.check.status, 'pending')
+  assert.deepEqual(reset.steps.b, failed.steps.b)
+  assert.deepEqual(replay(reset, failed.events.length), failed)
+  act('pass', 'a', 'good')
+  const done = act('pass', 'gate', 'verified')
+  assert.equal(done.status, 'passed')
+  const again = act('restart', 'a')
+  assert.equal(again.steps.gate.status, 'pending')
+  assert.equal(again.steps.gate.output, '')
+  assert.equal(again.steps.a.attempts, 3)
+  assert.equal(act('pass', 'a', 'good again').steps.gate.attempts, 2)
+  assert.deepEqual(replay(again, done.events.length), done)
+})
+
+test('review and prose test require strict JSON verdicts; built-ins and approval stay local', async (t) => {
+  const { dir, open } = fixture(t)
+  const path = join(dir, 'verdict')
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+const { node } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+console.log(node.prompt)
+`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: path })
+  const yes = '{"passed":true,"output":"verified"}'
+  const no = '{"passed":false,"output":"regression"}'
+  const bad = [
+    'yes',
+    '{}',
+    'null',
+    '{"passed":"true","output":"ok"}',
+    '{"passed":true,"output":" "}',
+    '{"passed":true,"output":"ok","extra":1}',
+  ]
+  const run = await settled(
+    engine,
+    engine.start(
+      graph([
+        ['ok', 'review', yes, 'local'],
+        ['reject', 'test', no, 'local'],
+        ['gate', 'approval', yes, 'local'],
+        ['builtin', 'test', 'nonempty', 'local'],
+        ...bad.map((value, i) => [`bad${i}`, i % 2 ? 'review' : 'test', value, 'local']),
+      ]),
+      'Task',
+    ),
+  )
+  assert.equal(run.steps.gate.status, 'waiting')
+  assert.equal(run.steps.builtin.status, 'passed')
+  assert.equal(run.steps.ok.status, 'passed')
+  assert.equal(run.steps.ok.output, 'verified')
+  assert.equal(run.steps.reject.status, 'failed')
+  assert.equal(run.steps.reject.output, 'regression')
+  bad.forEach((_, i) => {
+    assert.equal(run.steps[`bad${i}`].status, 'failed')
+    assert.match(run.steps[`bad${i}`].output, /Invalid verdict/)
+  })
+})
+
+test('timeouts, live cancellation, restart during execution and recovery after close', async (t) => {
+  const { dir, open } = fixture(t)
+  const path = join(dir, 'slow')
+  writeFileSync(
+    path,
+    `#!${process.execPath}
+setTimeout(() => console.log('late result'), 60000)
+`,
+    { mode: 0o700 },
+  )
+  process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS = '50'
+  assert.throws(() => open({ slow: { path, timeoutMs: -1 } }), /timeout/)
+  const engine = open({ slow: path, long: { path, timeoutMs: 20000 } })
+  const timed = await settled(engine, engine.start(graph([['a', 'agent', '', 'slow']]), 'Task'))
+  assert.match(timed.steps.a.output, /timed out after 50 ms/)
+  const { id } = engine.start(
+    graph(
+      [
+        ['a', 'note'],
+        ['b', 'agent', '', 'long'],
+        ['c', 'agent', '', 'long'],
+      ],
+      [['a', 'b']],
+    ),
+    'Task',
+  )
+  assert.throws(() => engine.action(id, { action: 'resume' }), /busy/)
+  const changed = engine.action(id, { action: 'restart', nodeId: 'a' })
+  assert.equal(changed.steps.b.attempts, 2)
+  assert.equal(changed.steps.c.attempts, 1)
+  assert.equal(engine.action(id, { action: 'cancel' }).status, 'cancelled')
+  const interrupted = engine.start(graph([['x', 'agent', '', 'long']]), 'Task')
+  engine.close()
+  const reopened = open()
+  const restored = reopened.action(interrupted.id, { action: 'resume' })
+  assert.equal(restored.steps.x.status, 'waiting')
+  assert.equal(restored.steps.x.attempts, 1)
+  assert.equal(reopened.get(id).status, 'cancelled')
+})

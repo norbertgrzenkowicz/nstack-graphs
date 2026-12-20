@@ -1,0 +1,16 @@
+[Unit]
+Description=nstack-graphs editor and workflow server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/nstack-graphs
+ExecStart=/usr/bin/mise exec node@26 -- node server.mjs
+EnvironmentFile=%h/.local/share/nstack-graphs/service.env
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

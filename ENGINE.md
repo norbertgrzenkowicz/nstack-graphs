@@ -1,0 +1,102 @@
+# Workflow engine
+
+Run statuses: `running`, `waiting`, `failed`, `passed`, `cancelled`.
+Step statuses: `pending`, `running`, `waiting`, `failed`, `passed`, `cancelled`.
+
+Call `createEngine(dir)` with a private state directory. Methods are synchronous.
+`start(graph, task)`, `get(runId)` and `action(runId, { action, nodeId, attempt, output })`
+return a run. `list(graphId)` returns newest first. Omit graphId for all runs.
+
+All incoming edges must pass. Edge labels are descriptive. All ready handoffs
+open together. `pass` or `fail` resolves a waiting step. `retry` starts one
+failed step again. `cancel` stops unfinished work. `resume` reopens cancelled
+work or recovers an interrupted run. Passed steps stay passed on resume.
+
+Use `action(id, { action: 'restart', nodeId, output: 'Correct the input' })`
+on a passed or failed step, even in a completed run. The reason is optional.
+The engine resets the selected step and all downstream steps, including shared
+gates. It stops affected workers and starts the selected step again. Other
+branches retain their results and active jobs. Attempts accumulate. Earlier
+evidence stays in events and replay. Resume a cancelled run before restarting.
+
+```js
+import { createEngine, replay } from './engine.mjs'
+
+const engine = createEngine('./data')
+const run = engine.start({
+  id: 'demo', version: 1, name: 'Check artifact',
+  nodes: [
+    { id: 'work', kind: 'agent', prompt: 'List the changed files' },
+    { id: 'check', kind: 'test', prompt: 'contains: engine.mjs' }
+  ],
+  edges: [{ source: 'work', target: 'check' }]
+}, 'Report changes')
+if (run.steps.work.status === 'waiting') {
+  engine.action(run.id, { action: 'pass', nodeId: 'work', attempt: run.steps.work.attempts, output: 'engine.mjs' })
+}
+const firstFrame = replay(engine.get(run.id), 1)
+engine.close()
+```
+
+## What executes
+
+- Agents, reviews and prose tests default to manual handoff. Approvals always
+  wait for a person. Supply nonblank `output` with `pass` or `fail`.
+- Notes publish their prompt or label immediately.
+- Tests with blank prompts or `nonempty` check each direct input for nonblank
+  text. `contains: text` checks for a case-sensitive literal in at least one
+  direct input. Root tests use the task. These checks always run locally.
+  Retrying a deterministic failure checks the same inputs. Restart an upstream
+  step to supply corrected evidence.
+- A failed step blocks its descendants. Other branches can still advance.
+  While any worker runs, the run reports `running`. Otherwise `failed` takes
+  precedence over `waiting`.
+
+## Optional local workers
+
+Set `NSTACK_GRAPH_WORKERS='{"local":"/absolute/path/to/trusted-worker"}'`
+before creating the engine. Each exact model name maps to one trusted executable.
+It runs with the server's environment and permissions. Use a worker that treats
+inputs as data. The graph supplies neither a command nor arguments.
+
+The worker receives one JSON line on stdin with `runId`, `task`, `node`,
+`attempt` (starts at 1) and `inputs` (direct dependency IDs to outputs).
+Exit 0 and keep stdout and stderr within 64 KiB each. Nonzero exits fail with
+stderr or a diagnostic. For agents, nonblank stdout is the result. For reviews
+and prose tests, stdout must be exactly one JSON object with two fields:
+
+```json
+{"passed":false,"output":"The mobile layout clips the submit button."}
+```
+
+`passed` must be a boolean and `output` a nonblank string. A negative verdict
+records the evidence and fails the step. Invalid JSON, extra keys, wrong types
+and blank evidence also fail. Write logs to stderr.
+
+`NSTACK_GRAPH_WORKER_TIMEOUT_MS` defaults to 300000 (five minutes). Override
+per model with `NSTACK_GRAPH_WORKERS='{"local":{"path":"/absolute/path/to/worker","timeoutMs":900000}}'`.
+Timeouts are integer milliseconds from 1 through 2147483647.
+
+Up to eight workers run concurrently per run. `start` and `action` return
+the current snapshot immediately. Poll `get` or `list` while `running`.
+Each result is saved as it arrives and can unblock more work. Keep the engine
+open while workers run.
+
+## Recovery
+
+`runs.sqlite` stores the graph snapshot, decisions and event history together.
+Each event has an ISO timestamp `at`, `nodeId` (`null` for run transitions),
+`status`, `output` and `attempts`. `replay(run, count)` returns the state after
+the first `count` events without executing work. Omit `count` for the full run.
+
+The engine checkpoints before launching workers. Cancel stops local workers
+and discards late results. A second process can cancel too. The owner checks
+for external cancellation every 500 ms. On Unix, cancellation and timeout
+target the worker's process group. They cannot undo earlier side effects.
+
+`close()` stops owned workers and releases ownership. After close or a crash,
+use `resume` on the interrupted `running` run. Resume is rejected while its
+owner is live. After interruption or cancellation, uncertain worker outcomes
+go to manual review. Verify before retrying, especially after a crash where
+a worker may have outlived its parent.
+Use `node --test engine.test.mjs` for offline tests with local fixtures.

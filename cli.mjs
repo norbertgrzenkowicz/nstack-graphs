@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const [command, ...args] = process.argv.slice(2)
+const url = process.env.NSTACK_GRAPHS_URL || `http://127.0.0.1:${process.env.PORT || 4318}`
+async function api(path, body) {
+  const res = await fetch(
+    `${url}/api/${path}`,
+    body && {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+  )
+  const result = await res.json()
+  if (!res.ok) throw Error(result.error)
+  return result
+}
+async function main() {
+  if (!command || command === 'serve') {
+    const child = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
+      stdio: 'inherit',
+    })
+    for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig))
+    child.on('exit', (code) => (process.exitCode = code ?? 1))
+    return
+  }
+  if (command === 'status') return api(`runs/${encodeURIComponent(args[0])}`)
+  if (command === 'list')
+    return (await api('graphs')).map(({ id, name, version }) => ({ id, name, version }))
+  if (command === 'run') {
+    const selector = args.shift()
+    const task = args.join(' ')
+    const graphs = await api('graphs')
+    const name =
+      selector === 'auto'
+        ? /\b(bug|regression|crash|fix)\b/i.test(task)
+          ? 'Bug fix'
+          : /\b(design|prototype|layout|mockup)\b/i.test(task)
+            ? 'Design'
+            : 'Engineering'
+        : selector
+    const matches = graphs.filter(
+      (g) => !g.archived && (g.id === name || g.name.toLowerCase() === name?.toLowerCase()),
+    )
+    if (matches.length !== 1) throw Error('Select one graph by ID. Use nstack-graphs list.')
+    const { id, version } = matches[0]
+    return api(`graphs/${id}/runs`, { task, version })
+  }
+  console.log('nstack-graphs [serve | list | run <auto|name|id> <task> | status <run-id>]')
+}
+main()
+  .then((data) => {
+    if (data) console.log(JSON.stringify(data, null, 2))
+  })
+  .catch((e) => {
+    console.error(e.message)
+    process.exitCode = 1
+  })

@@ -1,0 +1,114 @@
+# Graph server
+
+Use Node 26. Run `npm ci`, `npm run build`, then `npm start`. Open
+`http://127.0.0.1:4318` or `http://localhost:4318`. The server binds to
+IPv4 loopback and serves `dist/`. `PORT` overrides 4318. `DATA_DIR` defaults
+to `~/.local/share/nstack-graphs`. Run `npm test` for the HTTP, MCP and engine tests.
+
+## Access
+
+Local processes are trusted. Browser requests must use the same origin.
+There is no local login. The server checks Host and any Origin before serving
+files, JSON or MCP. It rejects forwarded requests to the local hostnames.
+
+For private remote access, set `TAILSCALE_HOST` before starting the server.
+Use your machine's full Tailscale DNS name and port, without a scheme or path.
+Without this setting the server accepts only local hostnames.
+
+```sh
+export TAILSCALE_HOST=graphs.example.ts.net:8443
+npm start
+```
+
+In another terminal, point Tailscale Serve at the loopback listener:
+
+```sh
+tailscale serve --bg --https=8443 http://127.0.0.1:4318
+```
+
+Open `https://` followed by your `TAILSCALE_HOST`. Serve must preserve Host,
+strip client identity headers and set `Tailscale-User-Login`. Only users with
+that identity and access under the tailnet policy can connect. Set
+`TAILSCALE_LOGIN` to a single exact login on the server to restrict access
+further. All admitted users can read, edit and execute every graph. Do not
+expose the listener through a generic proxy that accepts client identity headers.
+
+## HTTP
+
+Send `Content-Type: application/json` for writes. Errors are `{"error":"…"}`.
+Creation returns 201. Other successes return 200. Invalid data returns 400,
+denied access 403, missing resources 404, stale writes or run state conflicts
+409, oversized bodies 413 and incorrect media types 415.
+
+| Method and path | Request | Result |
+| --- | --- | --- |
+| GET `/api/graphs` | | Array of full current graphs |
+| POST `/api/graphs` | `{name,nodes,edges}` | Graph at version 1 |
+| GET `/api/graphs/:id` | | Current graph |
+| PUT `/api/graphs/:id` | Full graph with current `id` and `version` | Graph with next version |
+| GET `/api/graphs/:id/history` | | Full snapshots, newest first |
+| GET `/api/graphs/:id/snapshot.svg` | Optional `?version=1` | SVG, latest by default |
+| GET `/api/graphs/:id/runs` | | Runs, newest first |
+| POST `/api/graphs/:id/runs` | `{task,version?}` | Run on the current snapshot |
+| GET `/api/runs/:id` | | Run |
+| POST `/api/runs/:id` | `{action,nodeId?,attempt?,output?}` | Updated run |
+
+Example creation body:
+
+```json
+{
+  "name": "Ship",
+  "nodes": [
+    {"id":"plan","label":"Plan","kind":"agent","model":"Opus","prompt":"Write a plan","x":0,"y":0},
+    {"id":"gate","label":"Approve","kind":"approval","model":"","prompt":"","x":0,"y":150}
+  ],
+  "edges": [{"id":"e1","source":"plan","target":"gate","label":"proposal"}]
+}
+```
+
+All shown fields are required. Set optional `archived` to `true` in a PUT or
+MCP patch to hide a graph from the sidebar and prevent new runs. Set it to
+`false` to restore it. Existing runs and versions remain available.
+Kinds are `agent`, `review`, `test`, `approval`
+and `note`. IDs use 1–128 ASCII letters, digits, `_` or `-`, excluding
+Object prototype names. All nodes and edges share one unique ID space. Both
+endpoints must exist. Empty graphs and cycles can be saved but cannot run.
+Limits are 1,000 nodes, 5,000 edges, 2,000,000 bytes per stored graph and
+3 MiB per request. Coordinates range from -1,000,000 to 1,000,000.
+
+Snapshots live in `graphs/<id>/<version>.json` under the data directory.
+Each save links a complete file into the next unused version. On 409, fetch
+the current graph and merge before retrying. To restore, submit old content
+with the current version. This adds a snapshot. Runs live in `runs.sqlite`.
+Include the version you reviewed when starting a run. A mismatch returns
+409 without starting work. Omit it to run the latest version unconditionally.
+
+Use `pass` or `fail` with a node ID and evidence in `output`. Use `retry`
+for a failed node or `restart` with `nodeId` to rerun that node and its
+downstream branch. Use `cancel` or `resume` for a whole run.
+Passing or restarting an approval node requires a same-origin HTTP request
+with an `Origin` header. The check uses the run's saved graph, even after
+edits. MCP cannot pass or directly restart an approval. Origin checks rely
+on the trusted local process boundary. See [ENGINE.md](ENGINE.md) for worker
+configuration and status.
+
+## MCP
+
+Connect a Streamable HTTP client to `http://127.0.0.1:4318/mcp` or the
+Serve origin plus `/mcp`. The endpoint is stateless and uses POST. The SDK
+handles initialization and content negotiation. Tools return JSON as text,
+except `render`, which returns SVG text. Tool errors set `isError`.
+
+| Tool | Arguments |
+| --- | --- |
+| `list` | `{}` returns graph IDs, names and versions |
+| `read`, `render` | `{id,version?}` |
+| `query` | `{text,id?}` searches current graphs by case-insensitive substring |
+| `create` | `{name,nodes,edges}` |
+| `patch` | `{id,version,name?,nodes?,edges?,archived?}` replaces supplied fields, including entire arrays |
+| `history` | `{id}` |
+| `graph_execute`, `execute` | `{id,task,version?}` starts only if the optional version matches the current graph |
+| `actions` | `{runId}` reads a run. Add `action`, `nodeId`, `attempt` and `output` as for HTTP to update it. |
+
+For `pass` or `fail`, send the reviewed `steps[nodeId].attempts` as `attempt`.
+On 409, review the new evidence before deciding again.

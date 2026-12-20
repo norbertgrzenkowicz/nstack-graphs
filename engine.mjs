@@ -1,0 +1,401 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const kinds = new Set(['agent', 'approval', 'review', 'test', 'note'])
+const text = (value) => typeof value === 'string' && value.trim().length > 0
+const now = () => new Date().toISOString()
+
+function dependencies(graph) {
+  if (
+    !text(graph?.id) ||
+    !Array.isArray(graph.nodes) ||
+    !graph.nodes.length ||
+    !Array.isArray(graph.edges)
+  )
+    throw Error('Expected a graph with nodes and edges')
+  const parents = new Map()
+  const children = new Map()
+  for (const node of graph.nodes) {
+    if (!text(node?.id) || parents.has(node.id) || !kinds.has(node.kind))
+      throw Error('Each node needs a unique id and a valid kind')
+    for (const key of ['prompt', 'model', 'label']) {
+      if (node[key] != null && typeof node[key] !== 'string') throw Error(`Invalid ${key}`)
+    }
+    parents.set(node.id, new Set())
+    children.set(node.id, new Set())
+  }
+  for (const edge of graph.edges) {
+    if (!parents.has(edge?.source) || !parents.has(edge?.target)) throw Error('Unknown edge endpoint')
+    parents.get(edge.target).add(edge.source)
+    children.get(edge.source).add(edge.target)
+  }
+  const counts = new Map(Array.from(parents, ([id, set]) => [id, set.size]))
+  const queue = [...parents.keys()].filter((id) => !counts.get(id))
+  for (const id of queue) {
+    for (const child of children.get(id)) {
+      counts.set(child, counts.get(child) - 1)
+      if (!counts.get(child)) queue.push(child)
+    }
+  }
+  if (queue.length !== parents.size) throw Error('Graph contains a cycle')
+  return { parents, children }
+}
+
+function change(run, nodeId, status, output = '', start = false) {
+  const attempts = nodeId === null ? 0 : run.steps[nodeId].attempts + Number(start)
+  const at = now()
+  run.events.push({ at, nodeId, status, output, attempts })
+  if (nodeId === null) run.status = status
+  else run.steps[nodeId] = { status, output, attempts }
+  run.updatedAt = at
+}
+
+export function replay(run, count = run.events.length) {
+  const steps = Object.fromEntries(
+    run.graph.nodes.map(({ id }) => [id, { status: 'pending', attempts: 0, output: '' }]),
+  )
+  const events = run.events.slice(0, count)
+  let status = 'running'
+  for (const { nodeId, status: state, output, attempts } of events) {
+    if (nodeId === null) status = state
+    else steps[nodeId] = { status: state, output, attempts }
+  }
+  return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
+}
+
+function check(prompt, { task, inputs }) {
+  const values = Object.values(inputs)
+  if (!values.length) values.push(task)
+  if (prompt?.startsWith('contains:')) {
+    const needle = prompt.slice(9).trim()
+    return needle && values.some((value) => value.includes(needle))
+      ? ['passed', `Found "${needle}"`]
+      : ['failed', `Missing required text: ${needle}`]
+  }
+  return values.every(text)
+    ? ['passed', `Checked ${values.length} non-empty input(s)`]
+    : ['failed', 'Expected non-empty input from each dependency or the root task']
+}
+
+function verdict(kind, stdout) {
+  if (kind === 'agent')
+    return text(stdout) ? ['passed', stdout.trim()] : ['failed', 'Worker returned empty output']
+  let value
+  try {
+    value = JSON.parse(stdout)
+  } catch {
+    return ['failed', 'Invalid verdict: expected JSON']
+  }
+  if (typeof value?.passed !== 'boolean' || !text(value.output) || Object.keys(value).length !== 2)
+    return ['failed', 'Invalid verdict: expected only passed (boolean) and output (nonblank string)']
+  return [value.passed ? 'passed' : 'failed', value.output]
+}
+
+function execute({ path, timeoutMs }, request, complete) {
+  const grouped = process.platform !== 'win32'
+  const child = spawn(path, [], { detached: grouped, shell: false })
+  let done = false
+  const timer = setTimeout(() => stop(`Worker timed out after ${timeoutMs} ms`), timeoutMs)
+  function finish(result) {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    if (result) complete(result)
+  }
+  function stop(reason) {
+    if (done) return
+    if (child.pid) {
+      try {
+        process.kill(grouped ? -child.pid : child.pid, 'SIGKILL')
+      } catch (error) {
+        if (error.code !== 'ESRCH') child.kill('SIGKILL')
+      }
+    }
+    finish(reason && ['failed', reason])
+  }
+  const streams = { stdout: [], stderr: [] }
+  for (const [name, chunks] of Object.entries(streams)) {
+    let size = 0
+    child[name].on('data', (chunk) => {
+      size += chunk.length
+      if (size > 65536) stop(`Worker ${name} exceeded 64 KiB`)
+      else chunks.push(chunk)
+    })
+  }
+  child.on('error', (error) => finish(['failed', `Worker failed: ${error.code}`]))
+  child.on('close', (code, signal) => {
+    if (done) return
+    if (code !== 0)
+      finish([
+        'failed',
+        Buffer.concat(streams.stderr).toString().trim() || `Worker failed: ${code ?? signal}`,
+      ])
+    else finish(verdict(request.node.kind, Buffer.concat(streams.stdout).toString()))
+  })
+  child.stdin.on('error', () => {}).end(JSON.stringify(request) + '\n')
+  return () => stop()
+}
+
+function timeout(value) {
+  if (!Number.isInteger(value) || value < 1 || value > 2147483647)
+    throw Error('Worker timeout must be a positive integer up to 2147483647 ms')
+  return value
+}
+
+function routes() {
+  const config = JSON.parse(process.env.NSTACK_GRAPH_WORKERS ?? '{}')
+  const fallback = timeout(Number(process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS ?? 300000))
+  if (!config || typeof config !== 'object' || Array.isArray(config))
+    throw Error('Invalid NSTACK_GRAPH_WORKERS')
+  return new Map(
+    Object.entries(config).map(([name, route]) => {
+      const path = typeof route === 'string' ? route : route?.path
+      if (!text(path) || !isAbsolute(path) || path.includes('\0'))
+        throw Error('NSTACK_GRAPH_WORKERS requires absolute executable paths')
+      return [name, { path, timeoutMs: timeout(route.timeoutMs ?? fallback) }]
+    }),
+  )
+}
+
+function apply(run, { action, nodeId, output = '', attempt }, children) {
+  if (typeof output !== 'string') throw Error('Output must be text')
+  const entries = Object.entries(run.steps)
+  if (action === 'resume') {
+    if (run.status === 'passed') return
+    for (const [id, step] of entries) {
+      if (step.status === 'cancelled') {
+        const previous = run.events.findLast((e) => e.nodeId === id && e.status !== 'cancelled')
+        if (previous?.status === 'running')
+          change(run, id, 'waiting', 'Interrupted. Verify the result before passing or failing.')
+        else change(run, id, previous?.status ?? 'pending', previous?.output)
+      } else if (step.status === 'running') {
+        change(run, id, 'waiting', 'Interrupted. Verify the result before passing or failing.')
+      }
+    }
+    return
+  }
+  if (run.status === 'cancelled' || (run.status === 'passed' && action !== 'restart'))
+    throw Error(`Run is ${run.status}`)
+  if (action === 'cancel') {
+    for (const [id, step] of entries) {
+      if (['pending', 'waiting', 'running'].includes(step.status)) change(run, id, 'cancelled', output)
+    }
+    change(run, null, 'cancelled', output)
+    return
+  }
+  if (typeof nodeId !== 'string' || !Object.hasOwn(run.steps, nodeId)) throw Error('Unknown node')
+  const step = run.steps[nodeId]
+  if (action === 'restart' && ['passed', 'failed'].includes(step.status)) {
+    const affected = new Set([nodeId])
+    for (const id of affected) {
+      for (const child of children.get(id)) affected.add(child)
+      change(run, id, 'pending', id === nodeId ? output : '')
+    }
+  } else if (action === 'retry' && step.status === 'failed') change(run, nodeId, 'pending', output)
+  else if (['pass', 'fail'].includes(action) && step.status === 'waiting') {
+    if (attempt !== step.attempts) throw Error('Run attempt changed. Review the current evidence again.')
+    if (!text(output)) throw Error('Provide evidence for the decision')
+    change(run, nodeId, action === 'pass' ? 'passed' : 'failed', output)
+  } else throw Error(`Cannot ${action} a ${step.status} step`)
+}
+
+export function createEngine(dir) {
+  const workers = routes()
+  const active = new Map()
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(join(dir, 'runs.sqlite'), { timeout: 5000 })
+  db.exec(`CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, graphId TEXT NOT NULL, revision INTEGER NOT NULL,
+    owner INTEGER, data TEXT NOT NULL
+  )`)
+  const read = db.prepare('SELECT * FROM runs WHERE id = ?')
+  const insert = db.prepare('INSERT INTO runs VALUES (?, ?, 1, ?, ?)')
+  const update = db.prepare(`UPDATE runs SET revision = revision + 1, owner = ?, data = ?
+    WHERE id = ? AND revision = ?`)
+
+  const current = db.prepare('SELECT revision FROM runs WHERE id = ?')
+
+  function stopRun(id) {
+    const state = active.get(id)
+    if (!state) return
+    clearInterval(state.timer)
+    active.delete(id)
+    for (const job of state.jobs.values()) job.stop()
+  }
+
+  function track(id, revision) {
+    const state = { revision, jobs: new Map() }
+    state.timer = setInterval(() => {
+      if (current.get(id)?.revision !== state.revision) stopRun(id)
+    }, 500)
+    state.timer.unref()
+    active.set(id, state)
+    return state
+  }
+
+  function complete(id, nodeId, result) {
+    const state = active.get(id)
+    const saved = row(id)
+    if (saved.revision !== state.revision) return stopRun(id)
+    state.jobs.delete(nodeId)
+    const run = JSON.parse(saved.data)
+    change(run, nodeId, ...result)
+    drive(run, saved.revision, dependencies(run.graph).parents)
+  }
+
+  function drive(run, revision, parents) {
+    const requests = []
+    let running = Object.values(run.steps).filter((step) => step.status === 'running').length
+    if (run.status !== 'running') change(run, null, 'running')
+    while (true) {
+      let advanced = false
+      for (const node of run.graph.nodes) {
+        const { id, kind, model } = node
+        const prompt = node.prompt?.trim() ?? ''
+        if (run.steps[id].status !== 'pending') continue
+        const ids = [...parents.get(id)]
+        if (!ids.every((key) => run.steps[key].status === 'passed')) continue
+        const builtin =
+          kind === 'test' && (!prompt || prompt === 'nonempty' || prompt.startsWith('contains:'))
+        const routed = !builtin && ['agent', 'test', 'review'].includes(kind) && workers.has(model)
+        if (routed && running >= 8) continue
+        const inputs = Object.fromEntries(ids.map((key) => [key, run.steps[key].output]))
+        const request = {
+          task: run.task,
+          node,
+          inputs,
+          runId: run.id,
+          attempt: run.steps[id].attempts + 1,
+        }
+        change(run, id, 'running', '', true)
+        if (routed) {
+          requests.push(request)
+          running++
+        } else if (builtin) {
+          change(run, id, ...check(prompt, request))
+          advanced = true
+        } else if (kind === 'note') {
+          change(run, id, 'passed', prompt || node.label || 'Note')
+          advanced = true
+        } else change(run, id, 'waiting')
+      }
+      if (!advanced) break
+    }
+    const states = Object.values(run.steps).map((step) => step.status)
+    if (!running)
+      change(
+        run,
+        null,
+        states.includes('failed') ? 'failed' : states.includes('waiting') ? 'waiting' : 'passed',
+      )
+    const owner = running ? process.pid : null
+    const data = JSON.stringify(run)
+    const id = run.id
+    if (!revision) insert.run(id, run.graphId, owner, data)
+    else if (!update.run(owner, data, id, revision).changes) {
+      stopRun(id)
+      throw Error('Run changed concurrently. Refresh and retry.')
+    }
+    if (!running) {
+      stopRun(id)
+      return run
+    }
+    const state = active.get(id) ?? track(id, revision + 1)
+    state.revision = revision + 1
+    for (const [key, job] of state.jobs) {
+      if (run.steps[key].status !== 'running' || run.steps[key].attempts !== job.attempt) {
+        job.stop()
+        state.jobs.delete(key)
+      }
+    }
+    for (const request of requests) {
+      const { id: key, model } = request.node
+      const finish = (result) => {
+        try {
+          complete(id, key, result)
+        } catch (error) {
+          stopRun(id)
+          console.error('Cannot save workflow result', id, error)
+        }
+      }
+      const stop = execute(workers.get(model), request, finish)
+      state.jobs.set(key, { stop, attempt: request.attempt })
+    }
+    return run
+  }
+
+  function row(id) {
+    const found = read.get(id)
+    if (!found) throw Error('Run not found')
+    return found
+  }
+  function get(id) {
+    return JSON.parse(row(id).data)
+  }
+  return {
+    start(graph, task) {
+      if (!text(task)) throw Error('Task must be non-empty text')
+      graph = JSON.parse(JSON.stringify(graph))
+      const { parents } = dependencies(graph)
+      const run = replay({
+        id: randomUUID(),
+        graphId: graph.id,
+        graph,
+        task,
+        createdAt: now(),
+        events: [],
+      })
+      change(run, null, 'running')
+      return drive(run, 0, parents)
+    },
+    get,
+    list(graphId) {
+      const rows =
+        graphId == null
+          ? db.prepare('SELECT data FROM runs ORDER BY rowid DESC').all()
+          : db.prepare('SELECT data FROM runs WHERE graphId = ? ORDER BY rowid DESC').all(graphId)
+      return rows.map(({ data }) => JSON.parse(data))
+    },
+    action(id, command) {
+      const { data, revision, owner } = row(id)
+      const run = JSON.parse(data)
+      if (run.status === 'running' && command.action !== 'cancel') {
+        if (active.get(id)?.revision === revision) {
+          if (command.action === 'resume') throw Error('Run is busy')
+        } else {
+          if (owner) {
+            try {
+              process.kill(owner, 0)
+              throw Error('Run is busy')
+            } catch (error) {
+              if (error.code !== 'ESRCH') throw error
+            }
+          }
+          if (command.action !== 'resume') throw Error('Resume interrupted run first')
+        }
+      }
+      const { parents, children } = dependencies(run.graph)
+      apply(run, command, children)
+      if (command.action === 'cancel') {
+        if (!update.run(null, JSON.stringify(run), id, revision).changes)
+          throw Error('Run changed concurrently')
+        stopRun(id)
+        return run
+      }
+      if (run.status === 'passed' && command.action !== 'restart') return run
+      return drive(run, revision, parents)
+    },
+    close() {
+      if (!db.isOpen) return
+      for (const [id, state] of active) {
+        stopRun(id)
+        const saved = row(id)
+        if (saved.revision === state.revision) update.run(null, saved.data, id, saved.revision)
+      }
+      db.close()
+    },
+  }
+}
