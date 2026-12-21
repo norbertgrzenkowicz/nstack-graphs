@@ -8,7 +8,7 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 
 1. Select **Engineering**, **Design** or **Bug fix**. Use the copy icon to make a variation.
 2. Select a step to edit instructions, model and type. Connect the bottom of one step to the top of another, or choose **Next step**. Save with Ctrl/Cmd+S.
-3. Open **Runs**. Enter the task and start. Each run keeps the graph version it started with.
+3. Open **Runs**. Select a project if configured, enter the task and start. Each run keeps its graph version and project base commit.
 4. Open a waiting step and enter evidence. Passing all incoming steps unlocks the next one. Use **Retry** for a failed step or **Rerun branch** to replace upstream evidence and repeat dependent work.
 5. Use **Replay** to inspect past results. **Version history** restores an earlier graph as a draft. Save to publish the next version locally.
 
@@ -20,6 +20,8 @@ Use **Append workflow** to copy another graph into the draft and connect its ent
 
 ```sh
 ./cli.mjs list
+./cli.mjs projects
+./cli.mjs run Engineering --project app 'Add keyboard shortcuts'
 ./cli.mjs run Engineering 'Add keyboard shortcuts'
 ./cli.mjs run auto 'Fix a crash on launch'
 ./cli.mjs status RUN_ID
@@ -27,14 +29,24 @@ Use **Append workflow** to copy another graph into the draft and connect its ent
 
 `auto` chooses Bug fix for bug, regression, crash or fix. It chooses Design for design, prototype, layout or mockup. Other tasks use Engineering. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
 
+## Inspect a run
+
+Select a node on the run canvas or choose **Open session** under a step. Switch attempts to compare the formatted **Result**, **Terminal** and **Changes**. On desktop, drag the title bar or resize the bottom corner. On mobile the viewer fills the screen.
+
+Set `NSTACK_REX=1` to launch workers in Rex on the server host. Install the Rex CLI and connect a Rex app to the same server. All runs share **Graph Runners** (override with `NSTACK_REX_SESSION`). Each run gets a tab on its first routed step, with a pane per attempt. **Open in Rex** selects the pane in the chosen connected app. The worker runs a headless provider CLI; the pane shows its progress and result, not an interactive chat.
+
+The browser loads Ghostty only on demand. Live views refresh from the Rex terminal; closing the viewer does not stop work. The server saves the last terminal screen and scrollback, not a timed video. An hourly sweep retires exited panes 24 hours after a run ends. Results, terminal captures and patches remain in `runs.sqlite`. Without Rex, completed workers show their saved output. Previous runs and manual steps still have their results.
+
 ## Model handoff
 
-Model names are routing keys. Unconfigured steps wait for manual results. To enable automatic work, point the server at a **disposable, isolated workspace**. Only grant graph access to people and clients you trust to direct those workers. The server does not create a sandbox. Each configured worker runs with its account's permissions. Do not mix concurrent editing runs in the same workspace.
+Model names are routing keys. Unconfigured steps wait for manual results. The server accepts project names from an allowlist. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch. See [Git workspaces](WORKSPACES.md) for retention and integration.
 
 Example for a local OpenCode and Antigravity installation with authorized models:
 
 ```sh
-export NSTACK_WORKSPACE=/absolute/path/to/isolated-worktree
+export NSTACK_WORKSPACE_ROOT="$HOME/.local/share/nstack-graphs/workspaces"
+export NSTACK_PROJECTS='{"app":"/absolute/path/to/app"}'
+export NSTACK_REX=1
 export NSTACK_MODELS='{"Astra":"openai/gpt-6.3-astra","Helium":"agy/gemini-helium-high","DeepSeek":"opencode-go/deepseek-v4.1-flash","Luna":"openai/gpt-6-luna"}'
 export NSTACK_GRAPH_WORKERS="$(node --input-type=module -e 'console.log(JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(process.env.NSTACK_MODELS)).map(key=>[key,process.cwd()+"/model-worker.mjs"]))))')"
 npm start
@@ -46,8 +58,20 @@ See [engine](ENGINE.md) for executable contracts and recovery. See [server](API.
 
 `nstack-graphs.service` is a user service template for a checkout at `~/Projects/nstack-graphs`. It requires `~/.local/share/nstack-graphs/service.env`. Set `TAILSCALE_HOST` there to enable Tailscale Serve access and `TAILSCALE_LOGIN` to restrict it to the owner's Tailscale login. Model routing is opt-in. Set `PATH` in the same file if the service cannot find the agent CLIs.
 
-For separate working directories, set `NSTACK_WORKSPACE_ROOT` to an absolute path instead of `NSTACK_WORKSPACE`. Each run starts in an empty `<root>/<run-id>` and shares it across its steps and retries. This keeps simultaneous runs apart. It does not check out an existing repository. Use `codex` as a provider value to run the signed-in Codex CLI with its default model. Codex reviews and tests use its read-only sandbox.
+Without a selected project, `NSTACK_WORKSPACE_ROOT` creates one empty directory per run, shared by its steps. Use `codex` as a provider value for the signed-in Codex CLI.
+
+The bundled model worker requires Linux Bubblewrap (`bwrap`) for managed workspaces. It mounts the main checkout and engine data read-only. Only editing steps can write their own worktree. The sandbox hides `~/.ssh` and unsets `SSH_AUTH_SOCK`. It still allows network access, reads of other local files and writes to temporary and provider state directories. Custom executables have the runner account's permissions. Only grant access to trusted users and clients.
+
+## Optional Mac builds
+
+Add `"Xcode":{"path":"/absolute/path/to/xcode-worker.mjs","timeoutMs":900000}` to `NSTACK_GRAPH_WORKERS`. Configure a project profile:
+
+```sh
+export NSTACK_XCODE='{"app":{"host":"build-mac","scheme":"MyApp","destination":"platform=iOS Simulator,name=iPhone 17 Pro","action":"test"}}'
+```
+
+Use a **test** step with model `Xcode` and nonempty instructions such as `Run the configured suite`. The profile fixes the SSH host, scheme, destination and action (`build` or `test`). For macOS use `platform=macOS`. The host needs a known SSH key, noninteractive login and Xcode. The worker streams `git archive HEAD` into a temporary directory on the Mac and runs `xcodebuild` there with signing disabled. Build scripts execute as the remote user. Only enable trusted projects. The checkout and derived data are removed on normal shell exit.
 
 ## Verification
 
-Run `npm test` and `npm run build`, then `node e2e.mjs`. Set `CHROMIUM` if Chromium is outside `/usr/bin`. The browser test uses a new private data directory.
+Run `npm test` and `npm run build`, then `node e2e.mjs`. Set `CHROMIUM` if Chromium is outside `/usr/bin`. Run `node rex-e2e.mjs` with Rex installed to exercise real panes, parallel Git worktrees, cancellation, retirement and archived captures. Both browser tests use private data directories and no paid models. `NSTACK_DIST` selects a separate build directory for testing.

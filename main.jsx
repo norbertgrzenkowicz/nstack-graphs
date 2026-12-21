@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import Canvas, { arrange, kinds, Title, Tool } from './Canvas'
 import Runs from './Runs'
+import Session from './Session'
 import '@fontsource-variable/inter'
 import './style.css'
 
@@ -29,7 +30,9 @@ const uid = () => crypto.randomUUID()
 async function request(path = '', body, method = 'POST') {
   const res = await fetch(
     '/api/graphs' + path,
-    body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {},
+    body
+      ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : {},
   )
   const data = await res.json()
   if (!res.ok) throw Error(data.error || 'Request failed')
@@ -41,7 +44,9 @@ function Inspector({ graph, selected, change, connect, select, add }) {
   if (!node && !edge) return null
   const key = node ? 'nodes' : 'edges'
   const patch = (props) =>
-    change({ [key]: graph[key].map((item) => (item.id === selected ? { ...item, ...props } : item)) })
+    change({
+      [key]: graph[key].map((item) => (item.id === selected ? { ...item, ...props } : item)),
+    })
   const name = (id) => graph.nodes.find((n) => n.id === id)?.label
   function remove() {
     change({
@@ -110,14 +115,18 @@ function Inspector({ graph, selected, change, connect, select, add }) {
             </label>
             <label>
               Next step
-              <select value="" onChange={(e) => connect({ source: selected, target: e.target.value })}>
+              <select
+                value=""
+                onChange={(e) => connect({ source: selected, target: e.target.value })}
+              >
                 <option value="" disabled>
                   Connect to…
                 </option>
                 {graph.nodes
                   .filter(
                     (n) =>
-                      n !== node && !graph.edges.some((e) => e.source === selected && e.target === n.id),
+                      n !== node &&
+                      !graph.edges.some((e) => e.source === selected && e.target === n.id),
                   )
                   .map((n) => (
                     <option key={n.id} value={n.id}>
@@ -160,11 +169,15 @@ function App() {
   const [panel, show] = useState(null),
     [selected, pick] = useState(null),
     [run, onRun] = useState(null),
+    [viewer, inspect] = useState(null),
     [versions, history] = useState([])
   const matches = graphs.filter(
     (g) =>
       !g.archived &&
-      [g.name, ...g.nodes.map((n) => n.label)].join(' ').toLowerCase().includes(filter.toLowerCase()),
+      [g.name, ...g.nodes.map((n) => n.label)]
+        .join(' ')
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
   )
   const [error, warn] = useState(''),
     [busy, lock] = useState(false),
@@ -228,7 +241,9 @@ function App() {
           set(latest)
           before([])
           after([])
-        } else if (gs.some((g) => !graphs.some((old) => old.id === g.id && old.version === g.version)))
+        } else if (
+          gs.some((g) => !graphs.some((old) => old.id === g.id && old.version === g.version))
+        )
           library(gs.map((g) => (g.id === graph.id ? graph : g)))
       } catch {}
     }, 4000)
@@ -332,6 +347,7 @@ function App() {
   }
   useEffect(() => {
     function keys(e) {
+      if (document.querySelector('dialog[open]')) return
       if (e.key === 'Escape') {
         if (modal) dialog(null)
         else if (mobile && side) toggle(false)
@@ -397,6 +413,14 @@ function App() {
   }
   if (!graph) return <p>{error || 'Opening graphs…'}</p>
   const running = panel === 'runs'
+  function openStep(id, tab) {
+    if (!running) return select(id)
+    if (!id || !run?.steps[id]?.attempts) return
+    inspect({
+      nodeId: id,
+      initialTab: tab || (run.steps[id].status === 'running' ? 'terminal' : 'result'),
+    })
+  }
   return (
     <>
       {side && (
@@ -544,9 +568,9 @@ function App() {
                 {current.nodes.map((n) => (
                   <div key={n.id}>
                     <button
-                      disabled={running}
+                      disabled={running && !run?.steps[n.id]?.attempts}
                       className={'entry ' + (selected === n.id ? 'active' : '')}
-                      onClick={() => select(n.id)}
+                      onClick={() => openStep(n.id)}
                     >
                       <Title node={n} status={run?.steps[n.id]?.status} />
                     </button>
@@ -575,7 +599,7 @@ function App() {
                   change={running ? null : change}
                   connect={connect}
                   selected={selected}
-                  select={(id) => !running && select(id)}
+                  select={openStep}
                   undo={!running && past.length ? undo : null}
                   redo={!running && future.length ? redo : null}
                 />
@@ -588,6 +612,7 @@ function App() {
               </button>
             )}
           </div>
+          {viewer && run && <Session {...viewer} run={run} close={() => inspect(null)} />}
           {panel && (
             <div className="drawer" key={selected || panel}>
               {panel === 'append' && (
@@ -611,7 +636,7 @@ function App() {
                 </section>
               )}
               {running ? (
-                <Runs graph={graph} onRun={onRun} close={() => select(null)} />
+                <Runs graph={graph} onRun={onRun} openStep={openStep} close={() => select(null)} />
               ) : panel === 'history' ? (
                 <section className="inspect">
                   <header>
@@ -631,8 +656,8 @@ function App() {
                           refresh(epoch + 1)
                         }}
                       >
-                        {v.version === graph.version ? 'Current' : 'Restore'} v{v.version} · {v.name} ·{' '}
-                        {v.nodes.length} {v.nodes.length === 1 ? 'step' : 'steps'}
+                        {v.version === graph.version ? 'Current' : 'Restore'} v{v.version} ·{' '}
+                        {v.name} · {v.nodes.length} {v.nodes.length === 1 ? 'step' : 'steps'}
                       </button>
                     ))}
                   </div>
@@ -679,7 +704,11 @@ function App() {
                   archive(graph)
                 }}
               >
-                {graph.archived ? 'Restore graph' : dirty ? 'Save before archiving' : 'Archive graph'}
+                {graph.archived
+                  ? 'Restore graph'
+                  : dirty
+                    ? 'Save before archiving'
+                    : 'Archive graph'}
               </button>
             )}
           </form>

@@ -13,8 +13,10 @@ import {
   Play,
   RotateCcw,
   Square,
+  SquareTerminal,
   X,
 } from 'lucide-react'
+import { Markdown } from './Session'
 import './runs.css'
 
 async function request(path, options) {
@@ -65,7 +67,7 @@ function replay(run, count) {
   return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
-function Step({ node, step, open, toggle, busy, act, readOnly, canRestart }) {
+function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openStep }) {
   const [output, setOutput] = useState('')
   return (
     <div className="runs-step">
@@ -89,9 +91,18 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart }) {
           )}
           {step.output && (
             <div>
-              <small>Output</small>
-              <pre>{step.output}</pre>
+              <small>Result</small>
+              <div className="runs-preview">
+                <Markdown
+                  text={step.output.slice(0, 800) + (step.output.length > 800 ? '…' : '')}
+                />
+              </div>
             </div>
+          )}
+          {step.attempts > 0 && (
+            <button onClick={() => openStep(node.id)}>
+              <SquareTerminal /> Open session
+            </button>
           )}
           {!readOnly && step.status === 'waiting' && (
             <>
@@ -111,7 +122,12 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart }) {
                     className={action === 'pass' ? 'runs-primary' : 'runs-danger'}
                     disabled={busy || !output.trim()}
                     onClick={() =>
-                      act({ action, nodeId: node.id, attempt: step.attempts, output: output.trim() })
+                      act({
+                        action,
+                        nodeId: node.id,
+                        attempt: step.attempts,
+                        output: output.trim(),
+                      })
                     }
                   >
                     {action === 'pass' ? (
@@ -158,7 +174,7 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart }) {
   )
 }
 
-function RunDetail({ run, back, busy, act, onRun }) {
+function RunDetail({ run, back, busy, act, onRun, openStep }) {
   const [cursor, setCursor] = useState(null)
   const [expanded, setExpanded] = useState()
   const viewing = cursor !== null
@@ -188,7 +204,8 @@ function RunDetail({ run, back, busy, act, onRun }) {
         </div>
         <div className="runs-task">{run.task}</div>
         <small>
-          v{run.graph.version} · {timestamp(run.createdAt || run.events[0]?.at)}
+          {run.project && `${run.project} · `}v{run.graph.version} ·{' '}
+          {timestamp(run.createdAt || run.events[0]?.at)}
         </small>
         <div className="runs-line">
           <button disabled={busy || !run.events.length} onClick={() => seek(viewing ? null : 1)}>
@@ -246,6 +263,7 @@ function RunDetail({ run, back, busy, act, onRun }) {
             <Step
               key={`${node.id}:${run.steps[node.id].attempts}:${run.steps[node.id].status}`}
               node={node}
+              openStep={openStep}
               step={step}
               open={open}
               toggle={() => setExpanded(open ? null : node.id)}
@@ -264,10 +282,12 @@ function RunDetail({ run, back, busy, act, onRun }) {
   )
 }
 
-function RunPanel({ graph, onRun, close }) {
+function RunPanel({ graph, onRun, close, openStep }) {
   const path = `/api/graphs/${encodeURIComponent(graph.id)}/runs`
   const [history, setHistory] = useState(null)
   const [task, setTask] = useState('')
+  const [projects, setProjects] = useState([])
+  const [project, setProject] = useState('')
   const [id, setId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -276,8 +296,11 @@ function RunPanel({ graph, onRun, close }) {
 
   useEffect(() => {
     const controller = new AbortController()
-    request(path, { signal: controller.signal })
-      .then(setHistory)
+    Promise.all([path, '/api/projects'].map((url) => request(url, { signal: controller.signal })))
+      .then(([items, names]) => {
+        setHistory(items)
+        setProjects(names)
+      })
       .catch((err) => {
         if (!controller.signal.aborted) setError(err.message)
       })
@@ -295,7 +318,9 @@ function RunPanel({ graph, onRun, close }) {
     const timer = setInterval(
       async () => {
         try {
-          const fresh = await request(run ? `/api/runs/${run.id}` : path, { signal: controller.signal })
+          const fresh = await request(run ? `/api/runs/${run.id}` : path, {
+            signal: controller.signal,
+          })
           if (controller.signal.aborted) return
           if (!run) setHistory(fresh)
           else if (fresh.events.length > run.events.length)
@@ -361,6 +386,7 @@ function RunPanel({ graph, onRun, close }) {
           <RunDetail
             run={run}
             onRun={onRun}
+            openStep={openStep}
             busy={busy}
             act={submit}
             back={() => {
@@ -374,9 +400,24 @@ function RunPanel({ graph, onRun, close }) {
               className="runs-block"
               onSubmit={(event) => {
                 event.preventDefault()
-                submit({ task: task.trim(), version: graph.version })
+                submit({ task: task.trim(), version: graph.version, project: project || undefined })
               }}
             >
+              {projects.length > 0 && (
+                <label>
+                  Project
+                  <select
+                    value={project}
+                    disabled={busy}
+                    onChange={(e) => setProject(e.target.value)}
+                  >
+                    <option value="">No project</option>
+                    {projects.map((name) => (
+                      <option key={name}>{name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <label>
                 Task
                 <textarea
@@ -389,7 +430,9 @@ function RunPanel({ graph, onRun, close }) {
                 />
               </label>
               <small>
-                Unconfigured models wait for manual results. Approvals always require a decision.
+                {project
+                  ? 'Starts from the current commit. Changes stay on separate branches.'
+                  : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
               </small>
               <button
                 className="runs-primary"
@@ -418,7 +461,8 @@ function RunPanel({ graph, onRun, close }) {
                   <span className="runs-name">
                     {item.task}
                     <small>
-                      v{item.graph.version} · {timestamp(item.createdAt || item.events[0]?.at)}
+                      {item.project && `${item.project} · `}v{item.graph.version} ·{' '}
+                      {timestamp(item.createdAt || item.events[0]?.at)}
                     </small>
                   </span>
                   <Status status={item.status} />
@@ -433,6 +477,6 @@ function RunPanel({ graph, onRun, close }) {
   )
 }
 
-export default function Runs({ graph, onRun, close }) {
-  return <RunPanel key={graph.id} graph={graph} onRun={onRun} close={close} />
+export default function Runs(props) {
+  return <RunPanel key={props.graph.id} {...props} />
 }

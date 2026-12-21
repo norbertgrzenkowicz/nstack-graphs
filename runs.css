@@ -213,7 +213,14 @@
   accent-color: var(--accent);
   cursor: pointer;
 }
-.runs textarea {
+.runs .runs-preview {
+  margin-top: 6px;
+  max-height: 10em;
+  overflow: auto;
+  user-select: text;
+}
+.runs textarea,
+.runs select {
   display: block;
   width: 100%;
   resize: vertical;
