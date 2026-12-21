@@ -1,66 +1,263 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { stripVTControlCharacters } from 'node:util'
+import { homedir } from 'node:os'
 
-const { node, ...context } = JSON.parse(readFileSync(0, 'utf8'))
+class WorkerError extends Error {}
+
 function workspace(runId) {
+  const step = process.env.NSTACK_STEP_CWD
+  if (step !== undefined) {
+    if (!isAbsolute(step)) throw new WorkerError('NSTACK_STEP_CWD must be absolute')
+    return realpathSync(step)
+  }
   const root = process.env.NSTACK_WORKSPACE_ROOT
   if (root) {
-    if (!isAbsolute(root) || !/^[a-f0-9-]{36}$/.test(runId)) throw Error('Invalid run workspace')
+    if (!isAbsolute(root) || !/^[a-f0-9-]{36}$/.test(runId))
+      throw new WorkerError('Invalid run workspace')
     const dir = join(root, runId)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     return dir
   }
   const cwd = process.env.NSTACK_WORKSPACE
-  if (!cwd || !isAbsolute(cwd)) throw Error('Set NSTACK_WORKSPACE to an isolated worktree')
+  if (!cwd || !isAbsolute(cwd))
+    throw new WorkerError('Set NSTACK_WORKSPACE to an isolated worktree')
   return cwd
 }
-const cwd = workspace(context.runId)
-const models = JSON.parse(process.env.NSTACK_MODELS || '{}')
-if (!Object.hasOwn(models, node.model)) throw Error('No provider configured for ' + node.model)
-const model = models[node.model]
-const gate = node.kind === 'review' || node.kind === 'test'
-const prompt = [
-  'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
-  `Step: ${node.label}\n${node.prompt}`,
-  'Task and dependency outputs as JSON:',
-  JSON.stringify(context),
-  gate
-    ? 'Independently verify the result. Return only JSON {"passed":boolean,"output":"evidence"}. Fail when uncertain.'
-    : 'Return concise evidence and handoff notes.',
-].join('\n')
-function command() {
-  if (model === 'codex') {
-    return [
-      'codex',
-      'exec',
-      '--ephemeral',
-      '--skip-git-repo-check',
-      '--sandbox',
-      gate ? 'read-only' : 'workspace-write',
-      '-',
-    ]
+function sandbox(cwd, readOnly) {
+  const root = realpathSync(cwd)
+  const paths = new Set(readOnly ? [root] : [])
+  if (process.env.NSTACK_STATE_DIR) paths.add(realpathSync(process.env.NSTACK_STATE_DIR))
+  if (existsSync(join(root, '.git'))) {
+    const common = execFileSync(
+      'git',
+      ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    ).trim()
+    if (basename(common) === '.git' && dirname(common) !== root) paths.add(dirname(common))
   }
-  if (model.startsWith('agy/')) return ['agy', '--model', model.slice(4), '-p', prompt]
-  return ['opencode', 'run', '--model', model, '--format', 'json', prompt]
+  const args = [
+    'bwrap',
+    '--die-with-parent',
+    '--unshare-pid',
+    '--ro-bind',
+    '/',
+    '/',
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+  ]
+  const home = homedir()
+  args.push('--unsetenv', 'SSH_AUTH_SOCK', '--unsetenv', 'REX_BLOCK', '--unsetenv', 'REX_SESSION')
+  for (const dir of [
+    '/tmp',
+    '/var/tmp',
+    ...['.cache', '.config', '.local/share', '.local/state', '.codex', '.gemini'].map((name) =>
+      join(home, name),
+    ),
+    ...[
+      'XDG_CONFIG_HOME',
+      'XDG_CACHE_HOME',
+      'XDG_DATA_HOME',
+      'XDG_STATE_HOME',
+      'CODEX_HOME',
+      'TMPDIR',
+    ].map((key) => process.env[key]),
+  ]) {
+    if (dir && isAbsolute(dir) && existsSync(dir)) {
+      const path = realpathSync(dir)
+      args.push('--bind', path, path)
+    }
+  }
+  for (const path of paths) args.push('--ro-bind', path, path)
+  if (!readOnly) args.push('--bind', root, root)
+  const ssh = join(home, '.ssh')
+  if (existsSync(ssh)) args.push('--tmpfs', ssh)
+  return [...args, '--chdir', root, '--']
 }
-const [bin, ...args] = command()
-const child = spawn(bin, args, { cwd, stdio: [bin === 'codex' ? 'pipe' : 'ignore', 'pipe', 'inherit'] })
-if (child.stdin) child.stdin.on('error', () => {}).end(prompt)
-const exited = once(child, 'close')
-let output = ''
-for await (const chunk of child.stdout.setEncoding('utf8')) output += chunk
-const [code] = await exited
-if (code !== 0) throw Error(`Provider exited with ${code}`)
-if (bin === 'opencode')
-  output = output
+
+const sensitive =
+  /secret|password|passwd|authorization|auth\.json|credential|token|api[-_ ]?key|bearer|private key|\.env\b|system[_ -]?prompt|<system|reasoning|<think|sk-|gh[pousr]_|github_pat_|AKIA|:\/\/[^/ ]+@|[A-Za-z0-9_+-]{36,}/i
+const privateValues = Object.entries(process.env)
+  .filter(([name, value]) => sensitive.test(name) && value.length >= 5)
+  .map(([, value]) => value)
+let budget = 60000
+function progress(label, detail, color = 36) {
+  if (budget <= 0 || typeof detail !== 'string' || !detail.trim()) return
+  const line = stripVTControlCharacters(detail)
+    .replace(/[\p{C}\s]+/gu, ' ')
     .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line))
-    .filter((event) => event.type === 'text')
-    .map((event) => event.part.text)
-    .join('\n')
-if (!output.trim()) throw Error('No model response')
-console.log(output.trim())
+  const hidden = sensitive.test(line) || privateValues.some((value) => line.includes(value))
+  const preview = hidden ? '[redacted]' : line.length > 180 ? line.slice(0, 179) + '…' : line
+  const message = `\x1b[${color}m${label}\x1b[0m ${preview}\n`
+  budget -= Buffer.byteLength(message)
+  if (budget >= 0) process.stderr.write(message)
+}
+
+function tool(name, input = {}, output, failed = false) {
+  const target =
+    input?.command ??
+    input?.CommandLine ??
+    input?.filePath ??
+    input?.path ??
+    input?.AbsolutePath ??
+    input?.description
+  progress(
+    failed ? 'failed' : 'tool',
+    [name, typeof target === 'string' && target].filter(Boolean).join(' · '),
+    failed ? 31 : 33,
+  )
+  if (typeof input?.patchText === 'string') {
+    for (const [, file] of input.patchText.matchAll(
+      /^\*\*\* (?:Add|Delete|Update|Move to) File: (.+)$/gm,
+    ))
+      progress('file', file, 32)
+  }
+  if (
+    typeof output === 'string' &&
+    !/read|view|auth|secret|credential/i.test(name) &&
+    !sensitive.test(target)
+  )
+    progress('  ↳', output, 90)
+}
+
+function render(bin, event, state) {
+  if (
+    (event.type === 'error' && !event.will_retry) ||
+    event.type === 'turn.failed' ||
+    event.is_error
+  )
+    state.failed = true
+  if (bin === 'opencode') {
+    const { part } = event
+    if (event.type === 'step_start') state.output = ''
+    if (event.type === 'text' && typeof part?.text === 'string') {
+      progress('message', part.text)
+      state.output += (state.output ? '\n' : '') + part.text
+    }
+    if (event.type === 'tool_use' && part?.state) {
+      const { input, output, status, metadata } = part.state
+      tool(part.tool, input, output, status === 'error')
+      if (Array.isArray(metadata?.files))
+        for (const file of metadata.files) progress('file', file.relativePath ?? file.filePath, 32)
+    }
+  } else if (bin === 'codex') {
+    const { item } = event
+    if (event.type === 'item.started' && item.type === 'command_execution') tool('shell', item)
+    if (event.type !== 'item.completed') return
+    if (item.type === 'agent_message') {
+      state.output = item.text
+      progress('message', item.text)
+    }
+    if (item.type === 'command_execution' && !sensitive.test(item.command))
+      progress('  ↳', `exit ${item.exit_code} · ${item.aggregated_output || 'done'}`, 90)
+    if (item.type === 'file_change')
+      for (const change of item.changes) progress('file', `${change.kind} · ${change.path}`, 32)
+    if (item.type === 'mcp_tool_call') tool(item.tool)
+  } else {
+    if (event.type === 'result') {
+      state.output = event.result
+      if (event.subtype && event.subtype !== 'success') state.failed = true
+    }
+    if (event.type === 'assistant' || event.type === 'user') {
+      const content = event.message?.content
+      if (!Array.isArray(content)) return
+      for (const block of content) {
+        if (block.type === 'tool_use') tool(block.name, block.input)
+        if (block.type === 'tool_result') progress('  ↳', block.content, 90)
+        if (block.type === 'text' && event.type === 'assistant') progress('message', block.text)
+      }
+    }
+    if (event.type === 'tool_use' || event.type === 'tool_call')
+      tool(event.name ?? event.tool_name, event.input ?? event.args)
+  }
+}
+
+async function main() {
+  const { node, ...context } = JSON.parse(readFileSync(0, 'utf8'))
+  const cwd = workspace(context.runId)
+  const readOnly = process.env.NSTACK_READ_ONLY === '1'
+  const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
+  const models = JSON.parse(process.env.NSTACK_MODELS || '{}')
+  if (!Object.hasOwn(models, node.model))
+    throw new WorkerError('No provider configured for this model')
+  const model = models[node.model]
+  const gate = node.kind === 'review' || node.kind === 'test'
+  const prompt = [
+    'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
+    'Keep prompts, credentials and secrets out of progress messages and results.',
+    ...(readOnly ? ['This workspace is read-only. Do not edit files.'] : []),
+    `Step: ${node.label}\n${node.prompt}`,
+    'Task and dependency outputs as JSON:',
+    JSON.stringify(context),
+    gate
+      ? 'Independently verify the result. Return only JSON {"passed":boolean,"output":"evidence"}. Fail when uncertain.'
+      : 'Return concise evidence and handoff notes.',
+  ].join('\n')
+  function command() {
+    if (model === 'codex') {
+      return [
+        'codex',
+        'exec',
+        '--json',
+        '--ephemeral',
+        '--skip-git-repo-check',
+        '--sandbox',
+        gate || readOnly ? 'read-only' : 'workspace-write',
+        '-',
+      ]
+    }
+    if (model.startsWith('agy/'))
+      return [
+        'agy',
+        ...(isolated ? ['--no-server'] : []),
+        '--model',
+        model.slice(4),
+        '--output-format',
+        'stream-json',
+        '-p',
+        prompt,
+      ]
+    return ['opencode', 'run', '--model', model, '--format', 'json', prompt]
+  }
+  const provider = command()
+  const bin = provider[0]
+  const [exe, ...args] = [...(isolated ? sandbox(cwd, readOnly) : []), ...provider]
+  progress('start', `${bin} · ${readOnly ? 'read-only' : 'running'}`)
+  const child = spawn(exe, args, {
+    cwd,
+    stdio: [bin === 'codex' ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+  })
+  if (child.stdin) child.stdin.on('error', () => {}).end(prompt)
+  const exited = once(child, 'close').catch(() => ['spawn failed'])
+  const state = { output: '', failed: false }
+  for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+    if (!line.trim()) continue
+    try {
+      render(bin, JSON.parse(line), state)
+    } catch {
+      state.failed = true
+    }
+  }
+  const [code] = await exited
+  if (code !== 0) throw new WorkerError(`${exe} exited with ${code}`)
+  if (state.failed) throw new WorkerError('Provider stream failed')
+  if (typeof state.output !== 'string' || !state.output.trim())
+    throw new WorkerError('No model response')
+  progress('done', bin, 32)
+  console.log(state.output.trim())
+}
+
+main().catch((error) => {
+  console.error(error instanceof WorkerError ? error.message : 'Worker setup or provider failed')
+  process.exitCode = 1
+})

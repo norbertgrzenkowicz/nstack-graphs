@@ -1,0 +1,246 @@
+import { execFileSync } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
+import { isAbsolute, join, resolve, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+const key = (...parts) =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
+const mkdir = (path) => mkdirSync(path, { recursive: true, mode: 0o700 })
+const retention = { passed: 0, failed: 48, cancelled: 168, abandoned: 168 }
+
+function git(cwd, args, index) {
+  const env = { ...process.env }
+  for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name]
+  if (index) env.GIT_INDEX_FILE = index
+  return execFileSync(
+    'git',
+    [
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'user.name=nstack-graphs',
+      '-c',
+      'user.email=nstack-graphs@localhost',
+      '-c',
+      'commit.gpgSign=false',
+      ...args,
+    ],
+    { cwd, env, encoding: 'utf8', stdio: 'pipe', maxBuffer: 32 * 1024 * 1024 },
+  )
+}
+
+const rev = (cwd, ...args) => git(cwd, ['rev-parse', ...args]).trimEnd()
+
+function projects() {
+  const config = JSON.parse(process.env.NSTACK_PROJECTS ?? '{}')
+  if (!config || typeof config !== 'object' || Array.isArray(config))
+    throw Error('Expected NSTACK_PROJECTS to map names to absolute Git roots')
+  const roots = new Map()
+  for (const [name, path] of Object.entries(config)) {
+    if (!name.trim() || typeof path !== 'string' || !isAbsolute(path))
+      throw Error('NSTACK_PROJECTS requires names and absolute Git roots')
+    const root = realpathSync(path)
+    if (rev(root, '--show-toplevel') !== root) throw Error(`Not a Git root: ${name}`)
+    roots.set(name, root)
+  }
+  return roots
+}
+
+function combine(root, base, tips) {
+  let head = base
+  for (const tip of tips) {
+    const ancestor = git(root, ['merge-base', head, tip]).trim()
+    if (ancestor === tip) continue
+    if (ancestor === head) {
+      head = tip
+      continue
+    }
+    let tree
+    try {
+      tree = git(root, ['merge-tree', '--write-tree', head, tip]).trim()
+    } catch (error) {
+      throw Error(`Cannot combine dependencies: ${error.stdout || error.message}`)
+    }
+    head = git(root, [
+      'commit-tree',
+      tree,
+      '-p',
+      head,
+      '-p',
+      tip,
+      '-m',
+      'Combine workflow inputs',
+    ]).trim()
+  }
+  return head
+}
+
+function inspect(cwd, record) {
+  if (
+    record.cwd !== cwd ||
+    !/^nstack\/[a-f0-9]{24}$/.test(record.branch) ||
+    realpathSync(cwd) !== cwd ||
+    rev(cwd, '--show-toplevel') !== cwd ||
+    rev(cwd, '--absolute-git-dir') !== record.gitDir ||
+    git(cwd, ['symbolic-ref', 'HEAD']).trim() !== `refs/heads/${record.branch}`
+  )
+    throw Error('Workspace identity changed')
+  git(cwd, ['merge-base', '--is-ancestor', record.tip ?? record.start, 'HEAD'])
+}
+
+function capture(cwd, start, file) {
+  const index = `${file}.${randomUUID()}.index`
+  try {
+    git(cwd, ['read-tree', 'HEAD'], index)
+    git(cwd, ['add', '-A'], index)
+    return git(
+      cwd,
+      ['diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', start],
+      index,
+    )
+  } finally {
+    if (existsSync(index)) unlinkSync(index)
+  }
+}
+
+export function createWorkspaces(dir, db) {
+  const roots = projects()
+  const scratch = process.env.NSTACK_WORKSPACE_ROOT
+  if (scratch && !isAbsolute(scratch)) throw Error('NSTACK_WORKSPACE_ROOT must be absolute')
+  mkdir(dir)
+  db ??= new DatabaseSync(join(dir, 'runs.sqlite'))
+  db.exec(`CREATE TABLE IF NOT EXISTS workspaces (
+    runId TEXT, name TEXT, data TEXT NOT NULL, PRIMARY KEY(runId,name))`)
+  const load = db.prepare('SELECT data FROM workspaces WHERE runId=? AND name=?')
+  const insert = db.prepare('INSERT INTO workspaces VALUES (?,?,?)')
+  const update = db.prepare('UPDATE workspaces SET data=? WHERE runId=? AND name=?')
+  const attempts = db.prepare("SELECT name,data FROM workspaces WHERE runId=? AND name!='project'")
+  const folder = resolve(dir, 'workspaces')
+  function read(run, name) {
+    const row = load.get(run.id, name)
+    if (row) return JSON.parse(row.data)
+  }
+
+  function project(run) {
+    const root = roots.get(run.project)
+    if (!root) throw Error(`Unknown project: ${run.project}`)
+    const saved = read(run, 'project')
+    if (saved?.root !== root || saved.name !== run.project || realpathSync(root) !== root)
+      throw Error('Project configuration changed')
+    return saved
+  }
+
+  function init(run) {
+    if (!run.project) return
+    const root = roots.get(run.project)
+    if (!root) throw Error(`Unknown project: ${run.project}`)
+    if (read(run, 'project')) return project(run)
+    const base = rev(root, '--verify', 'HEAD^{commit}')
+    const ref = rev(root, '--symbolic-full-name', 'HEAD')
+    const target = ref.startsWith('refs/heads/') ? ref : base
+    const parent = resolve(dir)
+    if (parent === root || parent.startsWith(root + sep))
+      throw Error('Store workspaces outside the project')
+    mkdir(folder)
+    const path = realpathSync(folder)
+    if (path === root || path.startsWith(root + sep))
+      throw Error('Store workspaces outside the project')
+    insert.run(run.id, 'project', JSON.stringify({ root, name: run.project, base, target }))
+  }
+
+  function dependencies(run, node) {
+    const ids = new Set([node.id])
+    const tips = new Set()
+    for (const id of ids) {
+      if (id !== node.id) {
+        const record = read(run, key(run.id, id, run.steps[id].attempts))
+        if (record) {
+          const { tip } = record
+          if (!tip) throw Error(`No successful workspace snapshot for ${id}`)
+          tips.add(tip)
+          continue
+        }
+      }
+      for (const { source, target } of run.graph.edges) if (target === id) ids.add(source)
+    }
+    return tips
+  }
+
+  function prepare(run, { node, attempt }) {
+    const readOnly = node.kind !== 'agent'
+    if (!run.project) {
+      if (!scratch) return {}
+      if (!/^[\w-]+$/.test(run.id)) throw Error('Invalid run workspace')
+      const cwd = join(scratch, run.id)
+      mkdir(cwd)
+      if (realpathSync(cwd) !== join(realpathSync(scratch), run.id))
+        throw Error('Invalid scratch path')
+      return { cwd, readOnly }
+    }
+    const { root, base } = project(run)
+    const start = combine(root, base, dependencies(run, node))
+    const name = key(run.id, node.id, attempt)
+    const cwd = join(realpathSync(folder), name)
+    const branch = `nstack/${name}`
+    if (read(run, name) || existsSync(cwd)) throw Error('Workspace already exists')
+    git(root, ['worktree', 'add', '--no-track', '-b', branch, cwd, start])
+    const gitDir = rev(cwd, '--absolute-git-dir')
+    insert.run(run.id, name, JSON.stringify({ cwd, branch, gitDir, start }))
+    return { cwd, readOnly }
+  }
+
+  function finish(run, { node, attempt }, success) {
+    if (!run.project) return {}
+    project(run)
+    const name = key(run.id, node.id, attempt)
+    const record = read(run, name)
+    const { cwd, branch, start } = record
+    inspect(join(realpathSync(folder), name), record)
+    if (!success) return { diff: capture(cwd, start, join(dir, name)), branch }
+    if (node.kind === 'agent') {
+      git(cwd, ['add', '-A'])
+      if (git(cwd, ['diff', '--cached', '--name-only']))
+        git(cwd, ['commit', '-m', `Workflow snapshot ${branch}`])
+    } else if (git(cwd, ['status', '--porcelain']) || rev(cwd, 'HEAD') !== start) {
+      throw Error('Read-only worker changed its workspace')
+    }
+    record.tip = rev(cwd, 'HEAD')
+    const diff = git(cwd, ['diff', '--binary', '--no-ext-diff', '--no-textconv', start, record.tip])
+    update.run(JSON.stringify(record), run.id, name)
+    return { diff, branch }
+  }
+
+  function clean(run) {
+    const hours = retention[run.status]
+    if (!(Date.now() - Date.parse(run.updatedAt) >= hours * 3600000)) return
+    if (!run.project) {
+      if (scratch && /^[\w-]+$/.test(run.id)) {
+        try {
+          rmdirSync(join(scratch, run.id))
+        } catch (error) {
+          if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error
+        }
+      }
+      return
+    }
+    const { root, target } = project(run)
+    for (const { name, data } of attempts.all(run.id)) {
+      if (!/^[a-f0-9]{24}$/.test(name)) continue
+      const cwd = join(realpathSync(folder), name)
+      if (!existsSync(cwd)) continue
+      try {
+        const record = JSON.parse(data)
+        inspect(cwd, record)
+        if (git(cwd, ['status', '--porcelain', '--ignored', '--untracked-files=all'])) continue
+        git(root, ['merge-base', '--is-ancestor', rev(cwd, 'HEAD'), target])
+        git(root, ['worktree', 'remove', cwd])
+        git(root, ['branch', '-d', record.branch])
+      } catch {
+        // Git refuses removal of locked, moved, dirty or unmerged worktrees.
+      }
+    }
+  }
+
+  return { list: () => [...roots.keys()], init, prepare, finish, clean }
+}
