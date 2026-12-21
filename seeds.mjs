@@ -399,7 +399,7 @@ export const seeds = [
     [
       ['doer', 'reviewer'],
       ['reviewer', 'submit'],
-      ['reviewer', 'doer', 5],
+      ['reviewer', 'doer', 10],
     ],
   ),
   workflow(
@@ -443,8 +443,8 @@ export const seeds = [
       ['doer', 'reviewer'],
       ['doer', 'tester'],
       ['reviewer', 'tester'],
-      ['reviewer', 'doer', 3],
-      ['tester', 'doer', 3],
+      ['reviewer', 'doer', 10],
+      ['tester', 'doer', 10],
     ],
   ),
 ]

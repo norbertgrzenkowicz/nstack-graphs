@@ -142,7 +142,8 @@ export default function Canvas({ graph, run, select, selected, change, connect, 
     return () => observer.disconnect()
   }, [flow])
   const edges = graph.edges.map((e) => {
-    const label = e.label ? (e.loop ? `${e.label} · loop ×${e.loop}` : e.label) : e.loop ? `loop ×${e.loop}` : ''
+    const loop = e.loop ? `max ${e.loop} rounds` : ''
+    const label = e.label ? (loop ? `${e.label} · ${loop}` : e.label) : loop
     return {
       ...e,
       selected: e.id === selected,
