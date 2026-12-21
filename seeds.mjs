@@ -67,7 +67,13 @@ function workflow(name, columns, links) {
     name,
     norbMode: true,
     nodes,
-    edges: links.map(([source, target]) => ({ id: `e-${source}-${target}`, source, target, label: '' })),
+    edges: links.map(([source, target, loop]) => ({
+      id: `e-${source}-${target}`,
+      source,
+      target,
+      label: '',
+      ...(loop ? { loop } : {}),
+    })),
   }
 }
 
@@ -351,6 +357,94 @@ export const seeds = [
       ['freeze', 'trial'],
       ['freeze', 'evaluate'],
       ['trial', 'evaluate'],
+    ],
+  ),
+  workflow(
+    'Adversarial loop',
+    [
+      [
+        {
+          id: 'doer',
+          label: 'Doer',
+          kind: 'agent',
+          route: routes.deepseek,
+          skills: skills('tdd', 'principle-prove-it-works'),
+          prompt:
+            'Do the task in this workspace. Inspect the task and project first and state assumptions instead of asking questions. When the request includes a correction from the adversarial reviewer, address every blocking finding while preserving prior correct work in the workspace. Make the smallest complete change, add or update tests or verification artifacts and run real checks. Do not push, merge, upload, publish, spend or live-install. Return a compact handoff with changed files, commands, exact results and any blocker.',
+        },
+      ],
+      [
+        {
+          id: 'reviewer',
+          label: 'Adversarial reviewer',
+          kind: 'review',
+          route: routes.astra,
+          skills: skills('blast-radius', 'principle-truth-bank-only', 'principle-prove-it-works'),
+          prompt:
+            'Act as one adversarial reviewer. Review the current workspace and doer output cold against the task and intent. Try to break the work: reproduce every code failure with a real command or test, check artifacts against the brief and source facts, and reject unsupported claims, regressions, missing edge cases and unverifiable evidence. Do not edit files. Ignore cosmetic nitpicks. Return only JSON {"passed":boolean,"output":"blocking findings with exact paths or commands and what fixes each; if approved, approval evidence and residual risk"} and no other text. Set passed false with concrete findings while any blocking finding remains; set passed true only when the work is ready to submit.',
+        },
+      ],
+      [
+        {
+          id: 'submit',
+          label: 'Submit approved work',
+          kind: 'agent',
+          route: routes.deepseek,
+          skills: skills('show-me-your-work', 'principle-prove-it-works'),
+          prompt:
+            'The adversarial reviewer approved the work. Treat the reviewer verdict as the final gate and do not start new work. Inspect the workspace and approved diff or artifacts, verify the result is coherent and produce the final submission for the owner: concise outcome, changed files or artifacts, verification commands and results, reviewer evidence, residual risks and integration notes. Do not push, merge, upload, publish, spend or live-install; leave the approved changes in the workspace.',
+        },
+      ],
+    ],
+    [
+      ['doer', 'reviewer'],
+      ['reviewer', 'submit'],
+      ['reviewer', 'doer', 5],
+    ],
+  ),
+  workflow(
+    'UI from inspiration',
+    [
+      [
+        {
+          id: 'doer',
+          label: 'Build UI from inspiration',
+          kind: 'agent',
+          route: routes.astra,
+          skills: skills('emil-design-eng', 'apple-design'),
+          prompt:
+            'Read the task and the inspiration photo it names by local path or URL. If the photo is missing or unreadable, stop with the exact blocker instead of guessing. Before editing, run the current app or site and capture baseline screenshots at mobile 390x844 and desktop 1440x900, or the relevant simulator or desktop captures. Implement the UI change for desktop and mobile using project tokens and patterns. Take layout, hierarchy, type, color, spacing, motion and interaction cues from the inspiration photo without copying unrelated content or branding. Cover keyboard, pointer, touch, focus, hover, press, loading, empty and error states and respect reduced motion; use real data or fixtures, no lorem ipsum. Re-run the preview and capture after screenshots at the same viewports. When the request includes a correction from the quality gate reviewer or E2E tester, fix every blocking defect while preserving prior correct work. Do not push, merge, upload, publish, spend or live-install. Return changed files, screenshot paths, replay command and caveats.',
+        },
+      ],
+      [
+        {
+          id: 'reviewer',
+          label: 'Quality gate',
+          kind: 'review',
+          route: routes.helium,
+          skills: skills('better-interface', 'better-accessibility'),
+          prompt:
+            'Act as the visual quality gate. Open the inspiration photo and the actual before and after rendered screenshots at mobile 390x844 and desktop 1440x900, or the relevant simulator or desktop captures. Compare the implementation against the inspiration photo, task and project design tokens. Inspect hierarchy, typography, layout, spacing, contrast, color, states, accessibility, overflow and motion; run the app or preview when that evidence is needed. Do not edit files. Reject unsupported deviations, missing states, clipping and inaccessible controls; ignore cosmetic taste nitpicks. Return only JSON {"passed":boolean,"output":"blocking visual defects with exact screenshot paths and coordinates, or approval evidence and residual risk"} and no other text. Set passed false with concrete fixes while blocking issues remain; pass only when the UI is ready for E2E and manual testing.',
+        },
+      ],
+      [
+        {
+          id: 'tester',
+          label: 'E2E and manual testing',
+          kind: 'test',
+          route: routes.luna,
+          skills: skills('show-me-your-work', 'principle-prove-it-works'),
+          prompt:
+            'Act as the end-to-end and manual-testing gate. Use the project E2E or test commands and a real browser or simulator to exercise the changed UI on desktop and mobile: load the app, follow the main user path, exercise keyboard, pointer and touch states, empty and error states and the changed flow. Capture screenshots, logs and exits as evidence. Do not fix production code. Return only JSON {"passed":boolean,"output":"commands, exit codes, steps exercised, observed output, failures and evidence paths"} and no other text. Fail on any reproducible failure, console error or missing evidence and report exact reproduction steps and blockers.',
+        },
+      ],
+    ],
+    [
+      ['doer', 'reviewer'],
+      ['doer', 'tester'],
+      ['reviewer', 'tester'],
+      ['reviewer', 'doer', 3],
+      ['tester', 'doer', 3],
     ],
   ),
 ]

@@ -164,9 +164,10 @@ export function launch(session, run, request, route, workspace, previous, save, 
         if (typeof message === 'string') transcript += message
         else if (
           Array.isArray(message) &&
-          message.length === 2 &&
+          [2, 3].includes(message.length) &&
           ['passed', 'failed', 'unavailable'].includes(message[0]) &&
-          typeof message[1] === 'string'
+          typeof message[1] === 'string' &&
+          (message.length === 2 || message[2] === 'rejected')
         )
           result = message
         else conn.destroy()

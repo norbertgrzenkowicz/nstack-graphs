@@ -50,7 +50,7 @@ function fixture(t, edges = []) {
     status: 'passed',
     updatedAt: ago(0),
     steps: {},
-    graph: { edges: edges.map(([source, target]) => ({ source, target })) },
+    graph: { edges: edges.map(([source, target, loop]) => ({ source, target, ...(loop ? { loop } : {}) })) },
   }
   const ws = createWorkspaces(state)
   ws.init(run)
@@ -151,6 +151,31 @@ test('parallel attempts combine through manual nodes, pin HEAD and retain eviden
     attempt: 1,
   })
   assert.equal(read(next.cwd, 'two'), 'beta\n')
+})
+
+test('loop corrections build on the previous attempt snapshot', (t) => {
+  const { run, ws, start } = fixture(t, [
+    ['doer', 'reviewer'],
+    ['reviewer', 'doer', 2],
+  ])
+  const first = start('doer')
+  write(first.cwd, 'work', 'first\n')
+  first.finish()
+  const review = start('reviewer', 'review')
+  assert.equal(read(review.cwd, 'work'), 'first\n')
+  review.finish()
+  const request = {
+    node: { id: 'doer', kind: 'agent' },
+    runId: run.id,
+    attempt: 2,
+    correction: 'fix it',
+  }
+  run.steps.doer = { attempts: 2 }
+  const retry = ws.prepare(run, request)
+  assert.equal(read(retry.cwd, 'work'), 'first\n')
+  write(retry.cwd, 'work', 'fixed\n')
+  const done = ws.finish(run, request, true)
+  assert.match(done.diff, /\+fixed/)
 })
 
 test('merge conflicts stop before launch; retry uses the latest attempt only', (t) => {

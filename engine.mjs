@@ -23,6 +23,7 @@ function dependencies(graph) {
     throw Error('Expected a graph with nodes and edges')
   const parents = new Map()
   const children = new Map()
+  const loops = new Map()
   for (const node of graph.nodes) {
     if (!text(node?.id) || parents.has(node.id) || !kinds.has(node.kind))
       throw Error('Each node needs a unique id and a valid kind')
@@ -35,8 +36,15 @@ function dependencies(graph) {
   for (const edge of graph.edges) {
     if (!parents.has(edge?.source) || !parents.has(edge?.target))
       throw Error('Unknown edge endpoint')
-    parents.get(edge.target).add(edge.source)
-    children.get(edge.source).add(edge.target)
+    if (edge.loop === undefined) {
+      parents.get(edge.target).add(edge.source)
+      children.get(edge.source).add(edge.target)
+    } else {
+      if (!Number.isInteger(edge.loop) || edge.loop < 1 || edge.loop > 20)
+        throw Error('Loop must be an integer from 1 to 20')
+      if (loops.has(edge.source)) throw Error('A step can have only one loop edge')
+      loops.set(edge.source, edge)
+    }
   }
   const counts = new Map(Array.from(parents, ([id, set]) => [id, set.size]))
   const queue = [...parents.keys()].filter((id) => !counts.get(id))
@@ -47,18 +55,62 @@ function dependencies(graph) {
     }
   }
   if (queue.length !== parents.size) throw Error('Graph contains a cycle')
-  return { parents, children }
+  if (loops.size) {
+    const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+    for (const edge of loops.values()) {
+      const source = byId.get(edge.source)
+      const target = byId.get(edge.target)
+      if (!['review', 'test'].includes(source.kind))
+        throw Error('A loop edge must start at a review or test step')
+      if (target.kind !== 'agent') throw Error('A loop edge must return to an agent step')
+      if (source.kind === 'test' && builtinTest(source))
+        throw Error('A loop edge needs a review or prose test step')
+      const seen = new Set([edge.source])
+      const stack = [...parents.get(edge.source)]
+      let found = false
+      while (stack.length) {
+        const id = stack.pop()
+        if (id === edge.target) {
+          found = true
+          break
+        }
+        if (seen.has(id)) continue
+        seen.add(id)
+        for (const parent of parents.get(id)) stack.push(parent)
+      }
+      if (!found) throw Error('A loop edge must point back to an earlier dependency')
+    }
+  }
+  return { parents, children, loops }
 }
 
-function change(run, nodeId, status, output = '', start = false, nextBackup = 0) {
+function change(run, nodeId, status, output = '', start = false, nextBackup = 0, extra = {}) {
   const attempts = nodeId === null ? 0 : run.steps[nodeId].attempts + Number(start)
   const backup = nodeId !== null && (status === 'pending' ? nextBackup : run.steps[nodeId].backup)
   const at = now()
-  const step = { status, output, attempts, ...(backup ? { backup } : {}) }
+  const step = { status, output, attempts, ...(backup ? { backup } : {}), ...extra }
   run.events.push({ at, nodeId, ...step })
   if (nodeId === null) run.status = status
   else run.steps[nodeId] = step
   run.updatedAt = at
+}
+
+function rejectLoop(run, nodeId, output, deps) {
+  const edge = deps.loops.get(nodeId)
+  if (!edge) return false
+  const step = run.steps[nodeId]
+  change(run, nodeId, 'failed', output)
+  if (step.attempts >= edge.loop) return true
+  const affected = new Set([edge.target])
+  for (const id of affected) {
+    for (const child of deps.children.get(id)) affected.add(child)
+  }
+  for (const id of affected) {
+    if (id === edge.target)
+      change(run, id, 'pending', '', false, 0, { correction: output })
+    else change(run, id, 'pending', '')
+  }
+  return true
 }
 
 export function replay(run, count = run.events.length) {
@@ -108,7 +160,8 @@ function routes(fallback) {
   )
 }
 
-function apply(run, { action, nodeId, output = '', attempt }, children) {
+function apply(run, { action, nodeId, output = '', attempt }, deps) {
+  const children = deps.children
   if (typeof output !== 'string') throw Error('Output must be text')
   const entries = Object.entries(run.steps)
   if (action === 'resume') {
@@ -148,7 +201,8 @@ function apply(run, { action, nodeId, output = '', attempt }, children) {
     if (attempt !== step.attempts)
       throw Error('Run attempt changed. Review the current evidence again.')
     if (!text(output)) throw Error('Provide evidence for the decision')
-    change(run, nodeId, action === 'pass' ? 'passed' : 'failed', output)
+    if (!(action === 'fail' && rejectLoop(run, nodeId, output, deps)))
+      change(run, nodeId, action === 'pass' ? 'passed' : 'failed', output)
   } else throw Error(`Cannot ${action} a ${step.status} step`)
 }
 
@@ -219,16 +273,20 @@ export function createEngine(dir) {
     if (saved.revision !== state.revision) return stopRun(id)
     state.jobs.delete(nodeId)
     const run = JSON.parse(saved.data)
-    if (result[0] === 'unavailable') {
+    const deps = dependencies(run.graph)
+    const [status, output, rejected] = result
+    if (status === 'unavailable') {
       const node = run.graph.nodes.find((n) => n.id === nodeId)
       const next = (run.steps[nodeId].backup ?? 0) + 1
-      change(run, nodeId, 'failed', result[1])
+      change(run, nodeId, 'failed', output)
       if (node.backups?.[next - 1]) change(run, nodeId, 'pending', '', false, next)
-    } else change(run, nodeId, ...result)
-    drive(run, saved.revision, dependencies(run.graph).parents)
+    } else if (!(status === 'failed' && rejected === 'rejected' && rejectLoop(run, nodeId, output, deps)))
+      change(run, nodeId, status, output)
+    drive(run, saved.revision, deps)
   }
 
-  function drive(run, revision, parents) {
+  function drive(run, revision, deps) {
+    const { parents } = deps
     const requests = []
     let running = Object.values(run.steps).filter((step) => step.status === 'running').length
     if (run.status !== 'running') change(run, null, 'running')
@@ -247,24 +305,31 @@ export function createEngine(dir) {
         if (routed && running >= 8) continue
         const inputs = Object.fromEntries(ids.map((key) => [key, run.steps[key].output]))
         const backup = run.steps[id].backup
+        const correction = run.steps[id].correction
         const request = {
           task: run.task,
           node: backup ? { ...node, effort: undefined, ...selected } : node,
           inputs,
           runId: run.id,
           attempt: run.steps[id].attempts + 1,
+          ...(correction ? { correction } : {}),
         }
         change(run, id, 'running', '', true)
         if (routed) {
           requests.push({ request, route })
           running++
         } else if (builtin) {
-          change(run, id, ...check(prompt, request))
-          advanced = true
+          const [status, output] = check(prompt, request)
+          if (status === 'failed' && rejectLoop(run, id, output, deps)) {
+            advanced = true
+          } else {
+            change(run, id, status, output)
+            advanced = true
+          }
         } else if (kind === 'note') {
           change(run, id, 'passed', prompt || node.label || 'Note')
           advanced = true
-        } else change(run, id, 'waiting')
+        } else change(run, id, 'waiting', '', false, 0, correction ? { correction } : {})
       }
       if (!advanced) break
     }
@@ -438,6 +503,7 @@ export function createEngine(dir) {
       kind: node.kind,
       prompt: node.prompt,
       inputs,
+      ...(step.correction ? { correction: step.correction } : {}),
       ...(plan?.items.length ? { skills: skills.instructions(plan) } : {}),
       report:
         'Call actions with runId, nodeId, attempt, action (pass or fail) and output (evidence or blocker).',
@@ -473,7 +539,7 @@ export function createEngine(dir) {
     start(graph, task, project, source) {
       if (!text(task)) throw Error('Task must be non-empty text')
       graph = JSON.parse(JSON.stringify(graph))
-      const { parents } = dependencies(graph)
+      const deps = dependencies(graph)
       for (const node of graph.nodes)
         if (builtinTest(node) && [node, ...(node.backups ?? [])].some(external))
           throw Error(
@@ -493,7 +559,7 @@ export function createEngine(dir) {
       if (Object.keys(plan).length) run.skillPlan = plan
       if (project) workspaces.init(run, source, snapshot)
       change(run, null, 'running')
-      return drive(run, 0, parents)
+      return drive(run, 0, deps)
     },
     get,
     list(graphId) {
@@ -521,8 +587,8 @@ export function createEngine(dir) {
           if (command.action !== 'resume') throw Error('Resume interrupted run first')
         }
       }
-      const { parents, children } = dependencies(run.graph)
-      apply(run, command, children)
+      const deps = dependencies(run.graph)
+      apply(run, command, deps)
       if (command.action === 'cancel') {
         if (!update.run(null, JSON.stringify(run), id, revision).changes)
           throw Error('Run changed concurrently')
@@ -530,7 +596,7 @@ export function createEngine(dir) {
         return run
       }
       if (run.status === 'passed' && command.action !== 'restart') return run
-      return drive(run, revision, parents)
+      return drive(run, revision, deps)
     },
     close() {
       clearInterval(sweep)

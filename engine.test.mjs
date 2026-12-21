@@ -48,7 +48,7 @@ function graph(nodes, edges = []) {
     id: 'g',
     version: 1,
     nodes: nodes.map(([id, kind, prompt, model]) => ({ id, kind, prompt, model })),
-    edges: edges.map(([source, target]) => ({ source, target })),
+    edges: edges.map(([source, target, loop]) => ({ source, target, ...(loop ? { loop } : {}) })),
   }
 }
 
@@ -460,8 +460,214 @@ test('fallback preserves negative verdicts, restarts from primary and stops at t
   assert.equal(engine.get(cancelled.id).steps.a.attempts, 1)
 })
 
-test('timeouts, live cancellation, restart during execution and recovery after close', async (t) => {
+test('a review loop returns feedback to the agent and submits after approval', async (t) => {
   const { dir, open } = fixture(t)
+  const worker = join(dir, 'loop-worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const { node, inputs, correction } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+if (node.id === 'doer') {
+  if (!correction) console.log('first draft')
+  else if (!/missing evidence/.test(correction)) process.exit(3)
+  else console.log('fixed work')
+} else if (node.id === 'reviewer') {
+  const ok = inputs.doer === 'fixed work'
+  console.log(JSON.stringify({ passed: ok, output: ok ? 'approved' : 'missing evidence' }))
+} else if (node.id === 'submit') {
+  console.log('submitted: ' + inputs.reviewer)
+}
+`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: worker })
+  const run = await settled(
+    engine,
+    engine.start(
+      graph(
+        [
+          ['doer', 'agent', 'Do', 'local'],
+          ['reviewer', 'review', 'Review', 'local'],
+          ['submit', 'agent', 'Submit', 'local'],
+        ],
+        [
+          ['doer', 'reviewer'],
+          ['reviewer', 'submit'],
+          ['reviewer', 'doer', 3],
+        ],
+      ),
+      'Build it',
+    ),
+  )
+  assert.equal(run.status, 'passed')
+  assert.equal(run.steps.doer.attempts, 2)
+  assert.equal(run.steps.reviewer.attempts, 2)
+  assert.equal(run.steps.submit.status, 'passed')
+  assert.equal(run.steps.submit.output, 'submitted: approved')
+  assert.equal(
+    run.events.find((event) => event.nodeId === 'reviewer' && event.status === 'failed').output,
+    'missing evidence',
+  )
+  assert.equal(
+    run.events.find((event) => event.nodeId === 'doer' && event.correction)?.correction,
+    'missing evidence',
+  )
+  assert.deepEqual(replay(run), run)
+})
+
+test('a review loop stops at its pass limit and blocks submit', async (t) => {
+  const { dir, open } = fixture(t)
+  const worker = join(dir, 'reject-worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const { node, correction } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+if (node.id === 'doer') console.log(correction ? 'fixed' : 'draft')
+else if (node.id === 'reviewer') console.log(JSON.stringify({ passed: false, output: 'still broken' }))
+else console.log('submit must not run')
+`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: worker })
+  const run = await settled(
+    engine,
+    engine.start(
+      graph(
+        [
+          ['doer', 'agent', 'Do', 'local'],
+          ['reviewer', 'review', 'Review', 'local'],
+          ['submit', 'agent', 'Submit', 'local'],
+        ],
+        [
+          ['doer', 'reviewer'],
+          ['reviewer', 'submit'],
+          ['reviewer', 'doer', 2],
+        ],
+      ),
+      'Build it',
+    ),
+  )
+  assert.equal(run.status, 'failed')
+  assert.equal(run.steps.doer.attempts, 2)
+  assert.equal(run.steps.reviewer.attempts, 2)
+  assert.equal(run.steps.reviewer.status, 'failed')
+  assert.equal(run.steps.submit.status, 'pending')
+})
+
+test('nested gates can both loop back to the same agent', async (t) => {
+  const { dir, open } = fixture(t)
+  const worker = join(dir, 'dual-loop-worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const { node, inputs, correction } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+if (node.id === 'doer') {
+  if (!correction) console.log('draft')
+  else if (correction.includes('style')) console.log('styled')
+  else if (correction.includes('e2e')) console.log('fixed')
+  else process.exit(4)
+} else if (node.id === 'reviewer') {
+  const ok = inputs.doer === 'styled' || inputs.doer === 'fixed'
+  console.log(JSON.stringify({ passed: ok, output: ok ? 'looks good' : 'style issue' }))
+} else if (node.id === 'tester') {
+  const ok = inputs.doer === 'fixed'
+  console.log(JSON.stringify({ passed: ok, output: ok ? 'e2e green' : 'e2e broken' }))
+}
+`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: worker })
+  const run = await settled(
+    engine,
+    engine.start(
+      graph(
+        [
+          ['doer', 'agent', 'Build', 'local'],
+          ['reviewer', 'review', 'Quality', 'local'],
+          ['tester', 'test', 'E2E', 'local'],
+        ],
+        [
+          ['doer', 'reviewer'],
+          ['doer', 'tester'],
+          ['reviewer', 'tester'],
+          ['reviewer', 'doer', 3],
+          ['tester', 'doer', 3],
+        ],
+      ),
+      'Build UI',
+    ),
+  )
+  assert.equal(run.status, 'passed')
+  assert.equal(run.steps.doer.attempts, 3)
+  assert.equal(run.steps.reviewer.attempts, 3)
+  assert.equal(run.steps.tester.attempts, 2)
+  assert.equal(run.steps.tester.output, 'e2e green')
+  const corrections = run.events
+    .filter((event) => event.nodeId === 'doer' && event.correction)
+    .map((event) => event.correction)
+  assert.deepEqual(corrections, ['style issue', 'e2e broken'])
+})
+
+test('loop edges require a review or prose test returning to an earlier agent', (t) => {
+  const engine = fixture(t).open()
+  const pair = [
+    ['doer', 'agent', 'Do'],
+    ['reviewer', 'review', 'Review'],
+  ]
+  for (const bad of [
+    graph(pair, [['reviewer', 'doer', 3]]),
+    graph(
+      [
+        ['a', 'agent', 'Do'],
+        ['b', 'agent', 'Do'],
+      ],
+      [
+        ['a', 'b'],
+        ['b', 'a', 2],
+      ],
+    ),
+    graph(pair, [
+      ['doer', 'reviewer'],
+      ['reviewer', 'doer', 0],
+    ]),
+    graph(pair, [
+      ['doer', 'reviewer'],
+      ['reviewer', 'doer', 21],
+    ]),
+    graph(
+      [
+        ['doer', 'agent', 'Do'],
+        ['reviewer', 'test', 'nonempty'],
+      ],
+      [
+        ['doer', 'reviewer'],
+        ['reviewer', 'doer', 2],
+      ],
+    ),
+  ])
+    assert.throws(() => engine.start(bad, 'Task'))
+  assert.throws(
+    () =>
+      engine.start(
+        graph(pair, [
+          ['doer', 'reviewer'],
+          ['reviewer', 'doer'],
+        ]),
+        'Task',
+      ),
+    /cycle/,
+  )
+  const run = engine.start(
+    graph(pair, [
+      ['doer', 'reviewer'],
+      ['reviewer', 'doer', 2],
+    ]),
+    'Task',
+  )
+  assert.equal(run.steps.doer.status, 'waiting')
+})
+
+test('timeouts, live cancellation, restart during execution and recovery after close', async (t) => {  const { dir, open } = fixture(t)
   const path = join(dir, 'slow')
   writeFileSync(
     path,

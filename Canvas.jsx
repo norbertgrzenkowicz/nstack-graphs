@@ -141,17 +141,21 @@ export default function Canvas({ graph, run, select, selected, change, connect, 
     observer.observe(document.querySelector('.canvas'))
     return () => observer.disconnect()
   }, [flow])
-  const edges = graph.edges.map((e) => ({
-    ...e,
-    selected: e.id === selected,
-    animated: run?.steps[e.source]?.status === 'running',
-    markerEnd: { type: MarkerType.ArrowClosed, color: '#83848e' },
-    label: e.label.length > 22 ? e.label.slice(0, 21) + '…' : e.label,
-    ariaLabel: e.label || 'Connection',
-    zIndex: e.label ? 2 : 0,
-    labelBgStyle: { fill: '#25252c', stroke: '#494953' },
-    labelStyle: { fill: '#f5f5fa', fontSize: 13 },
-  }))
+  const edges = graph.edges.map((e) => {
+    const label = e.label ? (e.loop ? `${e.label} · loop ×${e.loop}` : e.label) : e.loop ? `loop ×${e.loop}` : ''
+    return {
+      ...e,
+      selected: e.id === selected,
+      animated: run?.steps[e.source]?.status === 'running',
+      ...(e.loop ? { style: { strokeDasharray: '7 5' } } : {}),
+      markerEnd: { type: MarkerType.ArrowClosed, color: '#83848e' },
+      label: label.length > 22 ? label.slice(0, 21) + '…' : label,
+      ariaLabel: label || 'Connection',
+      zIndex: label ? 2 : 0,
+      labelBgStyle: { fill: '#25252c', stroke: '#494953' },
+      labelStyle: { fill: '#f5f5fa', fontSize: 13 },
+    }
+  })
   return (
     <div className="canvas">
       <ReactFlow

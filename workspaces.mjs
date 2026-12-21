@@ -175,12 +175,13 @@ export function createWorkspaces(dir, db) {
           continue
         }
       }
-      for (const { source, target } of run.graph.edges) if (target === id) ids.add(source)
+      for (const { source, target, loop } of run.graph.edges)
+        if (!loop && target === id) ids.add(source)
     }
     return tips
   }
 
-  function prepare(run, { node, attempt }) {
+  function prepare(run, { node, attempt, correction }) {
     const readOnly = node.kind !== 'agent'
     if (!run.project) {
       if (!scratch) return {}
@@ -192,7 +193,12 @@ export function createWorkspaces(dir, db) {
       return { cwd, readOnly }
     }
     const { root, base } = project(run)
-    const start = combine(root, base, dependencies(run, node))
+    const tips = dependencies(run, node)
+    if (correction && attempt > 1) {
+      const previous = read(run, key(run.id, node.id, attempt - 1))?.tip
+      if (previous) tips.add(previous)
+    }
+    const start = combine(root, base, tips)
     const name = key(run.id, node.id, attempt)
     const cwd = join(realpathSync(folder), name)
     const branch = `nstack/${name}`

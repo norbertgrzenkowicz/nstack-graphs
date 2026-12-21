@@ -21,7 +21,7 @@ function verdict(kind, stdout) {
       'failed',
       'Invalid verdict: expected only passed (boolean) and output (nonblank string)',
     ]
-  return [value.passed ? 'passed' : 'failed', value.output]
+  return value.passed ? ['passed', value.output] : ['failed', value.output, 'rejected']
 }
 
 export function execute({ path, timeoutMs }, request, complete, workspace = {}, write = () => {}) {
@@ -116,12 +116,13 @@ function pane(socket) {
     stop = execute(
       route,
       request,
-      ([status, output]) => {
+      (result) => {
+        const [status, output] = result
         if (node.kind !== 'agent' || status !== 'passed') write(`\n${output}\n`)
         const ok = status === 'passed'
         process.exitCode = ok ? 0 : 1
         process.stdout.write(`\n\x1b[${ok ? 32 : 31}m${status}\x1b[0m\n`, () =>
-          channel.end(JSON.stringify([status, output]) + '\n'),
+          channel.end(JSON.stringify(result) + '\n'),
         )
       },
       workspace,

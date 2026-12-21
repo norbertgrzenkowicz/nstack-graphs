@@ -54,6 +54,15 @@ engine.close()
 - A failed step blocks its descendants. Other branches can still advance.
   While any worker runs, the run reports `running`. Otherwise `failed` takes
   precedence over `waiting`.
+- A loop edge (`loop` 1–20) goes from a review or prose test step back to an
+  earlier agent step. It is not a dependency edge: non-loop edges must stay
+  acyclic. A negative JSON verdict or a manual fail records the failed review.
+  If the review attempt is below `loop`, the engine resets the target agent and
+  all its descendants to pending with `correction` set to the review output.
+  The next request for the target includes `correction`. When review attempts
+  reach `loop`, the review stays failed and its descendants remain blocked.
+  A passing review continues to its downstream steps. Project retries with a
+  correction start from the target's previous attempt snapshot.
 
 ## Skill selection
 
@@ -76,7 +85,8 @@ parsed to decide whether a gate passed. Use a worker that treats
 inputs as data. The graph supplies neither a command nor arguments.
 
 The worker receives one JSON line on stdin with `runId`, `task`, `node`,
-`attempt` (starts at 1) and `inputs` (direct dependency IDs to outputs).
+`attempt` (starts at 1) and `inputs` (direct dependency IDs to outputs), plus
+`correction` after a reviewer loop rejection.
 If selected, `skills` contains ordered `{id,body}` entries. The bundled worker includes those instructions in the prompt. Custom workers decide how to consume them.
 Managed workers start in `NSTACK_STEP_CWD`. Project runs set `NSTACK_RUN_PROJECT`.
 Reviews and tests get `NSTACK_READ_ONLY=1`; custom workers must enforce this.

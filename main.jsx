@@ -72,6 +72,24 @@ function Inspector({ graph, selected, change, connect, select, add }) {
           Label
           <input value={(node || edge).label} onChange={(e) => patch({ label: e.target.value })} />
         </label>
+        {edge && (
+          <label>
+            Loop back passes
+            <input
+              type="number"
+              min="1"
+              max="20"
+              placeholder="Off"
+              value={edge.loop ?? ''}
+              onChange={(e) => {
+                const value = e.target.value
+                if (value === '') return patch({ loop: undefined })
+                const loop = Number(value)
+                if (Number.isInteger(loop) && loop >= 1 && loop <= 20) patch({ loop })
+              }}
+            />
+          </label>
+        )}
         {node && (
           <>
             <label>

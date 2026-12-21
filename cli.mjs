@@ -46,7 +46,11 @@ async function main() {
     const graphs = await api('graphs')
     const name =
       selector === 'auto'
-        ? /\b(bug|regression|crash|fix)\b/i.test(task)
+        ? /\b(adversarial|interrogate|stress.?test)\b/i.test(task)
+          ? 'Adversarial loop'
+          : /\b(inspiration|inspo|reference photo|inspiration photo)\b/i.test(task)
+            ? 'UI from inspiration'
+            : /\b(bug|regression|crash|fix)\b/i.test(task)
           ? 'Ship a change'
           : /\b(testflight|app store|appstore|release|deploy)\b/i.test(task)
             ? 'App release'

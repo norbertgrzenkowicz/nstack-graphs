@@ -82,6 +82,10 @@ Kinds are `agent`, `review`, `test`, `approval`
 and `note`. IDs use 1–128 ASCII letters, digits, `_` or `-`, excluding
 Object prototype names. All nodes and edges share one unique ID space. Both
 endpoints must exist. Empty graphs and cycles can be saved but cannot run.
+An edge may set `loop` to an integer 1–20 to point from a review or test step
+back to an earlier agent step. Loop edges are not dependencies; a negative
+verdict resets the target agent and its descendants with the reviewer output
+as `correction`, up to that many review attempts.
 Limits are 1,000 nodes, 5,000 edges, 2,000,000 bytes per stored graph and
 3 MiB per request. Coordinates range from -1,000,000 to 1,000,000.
 

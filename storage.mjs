@@ -50,6 +50,7 @@ const edge = z
     source: identifier,
     target: identifier,
     label: z.string().max(512),
+    loop: z.number().int().min(1).max(20).optional(),
   })
   .strict()
 

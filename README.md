@@ -6,7 +6,7 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 
 ## First workflow
 
-1. Select **Ship a change**, **UI craft pass**, **App release**, **Growth creative** or **One experiment**.
+1. Select **Ship a change**, **UI craft pass**, **App release**, **Growth creative**, **One experiment**, **Adversarial loop** or **UI from inspiration**.
 2. Select a step. Choose **Harness**, **Model** and **Effort**, or use **Manual**. Connect the bottom of one step to the top of another, or choose **Next step**. Save with Ctrl/Cmd+S.
 3. Choose **Start a run**. Select a project if configured, enter the task and start. Open **Runs** to browse history. Each run keeps its graph version and project base commit.
 4. Open a waiting step and enter evidence. Passing all incoming steps unlocks the next one. Use **Retry** for a failed step or **Rerun branch** to replace upstream evidence and repeat dependent work.
@@ -15,6 +15,8 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 Graphs can contain cycles for reference maps. Execution requires at least one step and no cycles.
 
 Use **Append workflow** to copy another graph into the draft and connect its entry steps to the current endpoints. Select the graph name to archive it. Restore it from **Archived** in the sidebar. Archiving preserves history.
+
+Select a connection from a review or test step back to an earlier agent step and set **Loop back passes** to iterate. A negative reviewer verdict sends its evidence back to the agent as a correction and resets downstream steps, up to the pass limit; an approval continues to the next step.
 
 ## NORB mode
 
@@ -37,7 +39,7 @@ The runner reads `~/.config/nstack/packs.json` and `managed-links.json` from an 
 ./cli.mjs status RUN_ID
 ```
 
-`auto` chooses Ship a change for bug, regression, crash, fix or general work, App release for TestFlight, store, release or deploy tasks, Growth creative for hooks, ads, carousels, copy, ASO or paywall tasks, One experiment for experiment, benchmark, eval, hillclimb or training tasks, and UI craft pass for design, prototype, layout, mockup, screen, visual or redesign tasks. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
+`auto` chooses Adversarial loop for adversarial, interrogate or stress-test tasks, UI from inspiration for inspiration or inspiration-photo tasks, Ship a change for bug, regression, crash, fix or general work, App release for TestFlight, store, release or deploy tasks, Growth creative for hooks, ads, carousels, copy, ASO or paywall tasks, One experiment for experiment, benchmark, eval, hillclimb or training tasks, and UI craft pass for design, prototype, layout, mockup, screen, visual or redesign tasks. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
 
 ## Inspect a run
 
