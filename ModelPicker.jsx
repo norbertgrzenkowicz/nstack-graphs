@@ -22,11 +22,6 @@ export function ModelCatalog({ children }) {
   return <Catalog.Provider value={info}>{children}</Catalog.Provider>
 }
 
-export function useSelection(node) {
-  const aliases = useContext(Catalog).data?.aliases
-  return !node.harness && aliases && Object.hasOwn(aliases, node.model) ? aliases[node.model] : node
-}
-
 function initialRoute(harness) {
   return harness === grokBot.harness
     ? { ...grokBot, effort: undefined }
@@ -288,11 +283,9 @@ function Backups({ primary, backups = [], enabled, patch }) {
 
 export default function ModelPicker({ node, patch }) {
   const { data, alert } = useContext(Catalog)
-  const selection = useSelection(node)
   if (!data) return alert || <small role="status">Loading harnesses…</small>
-  const { aliases, workers, enabled } = data
-  const id = selection.harness
-  const other = workers.filter((name) => !Object.hasOwn(aliases, name))
+  const { workers, enabled } = data
+  const id = node.harness
   const reset = (model = '') =>
     patch({ harness: undefined, model, effort: undefined, backups: undefined })
   return (
@@ -303,26 +296,26 @@ export default function ModelPicker({ node, patch }) {
         patch={(route) => patch(external(route) ? { ...route, backups: undefined } : route)}
       >
         <button type="button" className="manual" aria-pressed={!id} onClick={() => reset()}>
-          {other.length ? 'Other workers / manual' : 'Manual'}
+          {workers.length ? 'Other workers / manual' : 'Manual'}
         </button>
       </Harness>
-      {external(selection) ? (
+      {external(node) ? (
         <HandoffInfo />
       ) : id ? (
-        <Choices key={id} selection={selection} patch={patch}>
+        <Choices key={id} selection={node} patch={patch}>
           {(primary) => (
             <Backups primary={primary} backups={node.backups} enabled={enabled} patch={patch} />
           )}
         </Choices>
-      ) : other.length || node.model ? (
+      ) : workers.length || node.model ? (
         <label>
           Worker
           <select aria-label="Worker" value={node.model} onChange={(e) => reset(e.target.value)}>
             <option value="">Manual</option>
-            {node.model && !other.includes(node.model) && (
+            {node.model && !workers.includes(node.model) && (
               <option value={node.model}>{node.model} · manual</option>
             )}
-            {other.map((name) => (
+            {workers.map((name) => (
               <option key={name}>{name}</option>
             ))}
           </select>

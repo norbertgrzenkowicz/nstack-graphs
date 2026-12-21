@@ -10,19 +10,12 @@ import { once } from 'node:events'
 const worker = fileURLToPath(new URL('./model-worker.mjs', import.meta.url))
 const verdict = '{"passed":false,"output":"one regression"}'
 
-function fixture(t, model, script) {
+function fixture(t, selection, script) {
   const dir = mkdtempSync(join(tmpdir(), 'worker test '))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const bin =
-    typeof model === 'object'
-      ? model.harness
-      : model === 'codex'
-        ? model
-        : model.startsWith('agy/')
-          ? 'agy'
-          : 'opencode'
+  const route = typeof selection === 'object' ? selection : { harness: 'opencode', model: selection }
   writeFileSync(
-    join(dir, bin),
+    join(dir, route.harness),
     `#!${process.execPath}
     const assert = require('node:assert/strict')
     const fs = require('node:fs')
@@ -36,15 +29,13 @@ function fixture(t, model, script) {
     HOME: dir,
     PATH: `${dir}:/usr/bin`,
     NSTACK_WORKSPACE: dir,
-    NSTACK_MODELS: JSON.stringify({ local: model }),
   }
   const input = JSON.stringify({
     node: {
       kind: 'test',
       label: 'check',
       prompt: 'private task',
-      model: 'local',
-      ...(typeof model === 'object' ? model : {}),
+      ...route,
     },
   })
   const run = (extra = {}) =>
@@ -116,7 +107,7 @@ test('Claude Code gets its model, effort and prompt without passing tool activit
 test('Codex uses stdin and emits only the final message', (t) => {
   const { run } = fixture(
     t,
-    'codex',
+    { harness: 'codex', model: '' },
     `
     assert.ok(args.includes('--json') && args.includes('read-only'))
     assert.match(fs.readFileSync(0,'utf8'), /private task/)
@@ -135,7 +126,7 @@ test('Codex uses stdin and emits only the final message', (t) => {
 test('AGY shows assistant tools and uses the terminal result only', (t) => {
   const { run } = fixture(
     t,
-    'agy/local',
+    { harness: 'agy', model: 'local' },
     `
     assert.equal(args[args.indexOf('--output-format')+1], 'stream-json')
     send({type:'system',prompt:'private'})

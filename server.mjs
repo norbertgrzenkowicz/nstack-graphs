@@ -154,7 +154,7 @@ function mcp(store, runs) {
   const ref = { id: identifier, version: revision.optional() }
   tool(
     'models',
-    'List enabled harnesses, workers and aliases, or models and effort levels for one harness.',
+    'List enabled harnesses and custom workers, or models and effort levels for one harness.',
     { harness: z.enum(harnesses).optional() },
     ({ harness }) => runs.models(harness),
   )

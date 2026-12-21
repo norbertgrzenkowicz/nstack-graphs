@@ -8,6 +8,19 @@ export function external(route) {
   return route.harness === grokBot.harness
 }
 
+export function replay(run, count = run.events.length) {
+  const steps = Object.fromEntries(
+    run.graph.nodes.map(({ id }) => [id, { status: 'pending', attempts: 0, output: '' }]),
+  )
+  const events = run.events.slice(0, count)
+  let status = 'running'
+  for (const { nodeId, at, ...step } of events) {
+    if (nodeId === null) status = step.status
+    else steps[nodeId] = step
+  }
+  return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
+}
+
 export function appendGraph(graph, other, uid) {
   const ids = new Map(other.nodes.map((n) => [n.id, uid()]))
   const nodes = [...graph.nodes, ...other.nodes.map((n) => ({ ...n, id: ids.get(n.id) }))]

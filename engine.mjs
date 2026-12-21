@@ -3,7 +3,8 @@ import { createRecordings, launch } from './rex.mjs'
 import { createWorkspaces } from './workspaces.mjs'
 import { createModels, modelWorker } from './models.mjs'
 import { builtinTest, createSkills } from './skills.mjs'
-import { attemptRoute, external } from './harness.mjs'
+import { attemptRoute, external, replay } from './harness.mjs'
+export { replay }
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -133,19 +134,6 @@ function rejectLoop(run, nodeId, output, deps) {
     else change(run, id, 'pending', '')
   }
   return true
-}
-
-export function replay(run, count = run.events.length) {
-  const steps = Object.fromEntries(
-    run.graph.nodes.map(({ id }) => [id, { status: 'pending', attempts: 0, output: '' }]),
-  )
-  const events = run.events.slice(0, count)
-  let status = 'running'
-  for (const { nodeId, at, ...step } of events) {
-    if (nodeId === null) status = step.status
-    else steps[nodeId] = step
-  }
-  return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
 function check(prompt, { task, inputs }) {

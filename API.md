@@ -49,7 +49,7 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | GET `/api/graphs/:id/history` | | Full snapshots, newest first |
 | GET `/api/graphs/:id/snapshot.svg` | Optional `?version=1` | SVG, latest by default |
 | GET `/api/graphs/:id/runs` | | Runs, newest first |
-| GET `/api/models` | | Enabled harness IDs, configured aliases and worker names |
+| GET `/api/models` | | Enabled harness IDs and custom worker names |
 | GET `/api/models/:harness` | | `{models:[{id,name,efforts,group?,default?}],warning?}` from the selected CLI |
 | GET `/api/skills` | Optional `?query=layout` | `{ready,items:[{id,description}]}`. `ready` indicates that NORB routing rules are installed. |
 | POST `/api/skills/preview` | `{id,task?,project?}` or `{draft,task?,project?}` | Skill plan by node ID. A draft uses the graph creation format. |
@@ -143,7 +143,7 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 | `query` | `{text,id?}` searches current graphs by case-insensitive substring |
 | `create` | `{name,nodes,edges,norbMode?}` |
 | `patch` | `{id,version,name?,nodes?,edges?,archived?,norbMode?}` replaces supplied fields, including entire arrays |
-| `models` | `{harness?}` returns available harnesses, workers and aliases or the requested model catalog with effort levels |
+| `models` | `{harness?}` returns available harnesses and custom workers or the requested model catalog with effort levels |
 | `skills` | `{query?}` searches skill and playbook IDs and descriptions |
 | `preview_skills` | `{id,task?,project?}` or `{draft,task?,project?}` previews automatic matches and pins |
 | `history` | `{id}` |

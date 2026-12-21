@@ -127,28 +127,10 @@ async function agy() {
   return { models: [...groups.values()] }
 }
 
-export function legacyModel(value) {
-  if (value === 'codex') return { harness: 'codex' }
-  if (value.startsWith('agy/')) {
-    const key = value.slice(4)
-    return { harness: 'agy', model: key.replace(suffix, ''), effort: key.match(suffix)?.[1] }
-  }
-  const [model, effort] = value.split('#')
-  return { harness: 'opencode', model, effort }
-}
-
 export function createModels(workers) {
   const enabled = harnesses.filter(
     (id) => id === grokBot.harness || (process.env.NSTACK_HARNESSES || '').split(',').includes(id),
   )
-  const configured = JSON.parse(process.env.NSTACK_MODELS || '{}')
-  const aliases = Object.create(null)
-  for (const [name, route] of workers) {
-    if (route.path === modelWorker && typeof configured[name] === 'string') {
-      const selection = legacyModel(configured[name])
-      if (enabled.includes(selection.harness)) aliases[name] = selection
-    }
-  }
   const cache = new Map()
   function list(id) {
     if (!enabled.includes(id)) throw Error('Harness is not enabled on this runner.')
@@ -185,7 +167,7 @@ export function createModels(workers) {
       throw Error(`Unsupported effort for ${node.model}.`)
   }
   return {
-    info: { enabled, external: [grokBot.harness], aliases, workers: [...workers.keys()] },
+    info: { enabled, external: [grokBot.harness], workers: [...workers.keys()] },
     list,
     check,
   }

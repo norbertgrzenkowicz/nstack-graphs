@@ -6,7 +6,6 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { homedir } from 'node:os'
-import { legacyModel } from './models.mjs'
 
 class WorkerError extends Error {}
 class ProviderError extends WorkerError {}
@@ -200,10 +199,8 @@ async function main() {
   const cwd = workspace(context.runId)
   const readOnly = process.env.NSTACK_READ_ONLY === '1'
   const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
-  const models = JSON.parse(process.env.NSTACK_MODELS || '{}')
-  if (!node.harness && !Object.hasOwn(models, node.model))
-    throw new WorkerError('No provider configured for this model')
-  const { harness, model, effort } = node.harness ? node : legacyModel(models[node.model])
+  if (!node.harness) throw new WorkerError('No harness configured for this step')
+  const { harness, model, effort } = node
   const gate = node.kind === 'review' || node.kind === 'test'
   const prompt = [
     ...(skills.length

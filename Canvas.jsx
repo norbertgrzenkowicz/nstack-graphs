@@ -24,7 +24,7 @@ import {
   Redo2,
 } from 'lucide-react'
 import dagre from '@dagrejs/dagre'
-import { HarnessIcon, useSelection } from './ModelPicker'
+import { HarnessIcon } from './ModelPicker'
 import { attemptRoute } from './harness.mjs'
 
 export const kinds = {
@@ -37,7 +37,7 @@ export const kinds = {
 export const kindLabel = (kind) => (kind === 'approval' ? 'Human approval' : kind)
 export function Title({ node, step }) {
   const Icon = kinds[node.kind]
-  const route = useSelection(attemptRoute(node, step ?? {}))
+  const route = attemptRoute(node, step ?? {})
   return (
     <>
       <span className={'glyph ' + node.kind}>

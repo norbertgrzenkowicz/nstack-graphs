@@ -20,7 +20,7 @@ import './runs.css'
 import { RunSkills, SkillPlan } from './Skills'
 import { kindLabel } from './Canvas'
 import { HarnessIcon, names } from './ModelPicker'
-import { attemptRoute, external } from './harness.mjs'
+import { attemptRoute, external, replay } from './harness.mjs'
 import { CopyText } from './Session'
 
 async function request(path, options) {
@@ -56,19 +56,6 @@ function Status({ status }) {
       {status}
     </span>
   )
-}
-
-function replay(run, count) {
-  const events = run.events.slice(0, count)
-  const steps = Object.fromEntries(
-    run.graph.nodes.map(({ id }) => [id, { status: 'pending', attempts: 0, output: '' }]),
-  )
-  let status = 'running'
-  for (const { nodeId, at, ...step } of events) {
-    if (nodeId === null) status = step.status
-    else steps[nodeId] = step
-  }
-  return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
 function Step({

@@ -35,11 +35,10 @@ The runner reads `~/.config/nstack/packs.json` and `managed-links.json` from an 
 ./cli.mjs projects
 ./cli.mjs run 'Ship a change' --project app 'Add keyboard shortcuts'
 ./cli.mjs run 'UI craft pass' --project app 'Tighten the paywall layout'
-./cli.mjs run auto 'Fix a crash on launch'
 ./cli.mjs status RUN_ID
 ```
 
-`auto` chooses Adversarial loop for adversarial, interrogate or stress-test tasks, UI from inspiration for inspiration or inspiration-photo tasks, Ship a change for bug, regression, crash, fix or general work, App release for TestFlight, store, release or deploy tasks, Growth creative for hooks, ads, carousels, copy, ASO or paywall tasks, One experiment for experiment, benchmark, eval, hillclimb or training tasks, and UI craft pass for design, prototype, layout, mockup, screen, visual or redesign tasks. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
+Pass the exact graph name or ID. Set `NSTACK_GRAPHS_URL` for another host.
 
 ## Inspect a run
 
@@ -77,16 +76,15 @@ For App Store Connect, put **Human approval** before the browser step. State the
 
 Choose **Add backup** to add up to three alternatives to a step. Set the model and effort for each. The runner tries them in order if a harness is signed out, lacks model access, times out or returns a provider error. A negative review or test verdict stops the step. **Open session → Attempt** shows each outcome. **Retry** starts with the primary again.
 
-Existing model names remain routing keys. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
+Custom worker names in `NSTACK_GRAPH_WORKERS` remain routing keys for non-LLM executables such as `Xcode`. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
 
-Example for a local OpenCode and Antigravity installation with authorized models:
+Example for a local installation with authorized CLIs:
 
 ```sh
+export NSTACK_HARNESSES=claude,codex,opencode,agy
 export NSTACK_WORKSPACE_ROOT="$HOME/.local/share/nstack-graphs/workspaces"
 export NSTACK_PROJECT_DISCOVERY=1
 export NSTACK_REX=1
-export NSTACK_MODELS='{"Astra":"openai/gpt-6.3-astra","Helium":"agy/gemini-helium-high","DeepSeek":"opencode-go/deepseek-v4.1-flash","Luna":"openai/gpt-6-luna"}'
-export NSTACK_GRAPH_WORKERS="$(node --input-type=module -e 'console.log(JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(process.env.NSTACK_MODELS)).map(key=>[key,process.cwd()+"/model-worker.mjs"]))))')"
 npm start
 ```
 

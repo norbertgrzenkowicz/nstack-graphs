@@ -35,7 +35,7 @@ async function main() {
   if (command === 'list')
     return (await api('graphs')).map(({ id, name, version }) => ({ id, name, version }))
   if (command === 'run') {
-    const selector = args.shift()
+    const name = args.shift()
     let project
     if (args[0] === '--project') {
       args.shift()
@@ -44,33 +44,15 @@ async function main() {
     }
     const task = args.join(' ')
     const graphs = await api('graphs')
-    const name =
-      selector === 'auto'
-        ? /\b(adversarial|interrogate|stress.?test)\b/i.test(task)
-          ? 'Adversarial loop'
-          : /\b(inspiration|inspo|reference photo|inspiration photo)\b/i.test(task)
-            ? 'UI from inspiration'
-            : /\b(bug|regression|crash|fix)\b/i.test(task)
-          ? 'Ship a change'
-          : /\b(testflight|app store|appstore|release|deploy)\b/i.test(task)
-            ? 'App release'
-            : /\b(hook|hooks|carousel|ads?|marketing|growth|copy|creative|aso|paywall)\b/i.test(task)
-              ? 'Growth creative'
-              : /\b(experiment|benchmark|eval|hillclimb|ablation|training|sim)\b/i.test(task)
-                ? 'One experiment'
-                : /\b(design|prototype|layout|mockup|redesign|screen|visual)\b/i.test(task)
-                  ? 'UI craft pass'
-                  : 'Ship a change'
-        : selector
     const matches = graphs.filter(
       (g) => !g.archived && (g.id === name || g.name.toLowerCase() === name?.toLowerCase()),
     )
-    if (matches.length !== 1) throw Error('Select one graph by ID. Use nstack-graphs list.')
+    if (matches.length !== 1) throw Error('Select one graph by name or ID. Use nstack-graphs list.')
     const { id, version } = matches[0]
     return api(`graphs/${id}/runs`, { task, version, project })
   }
   console.log(
-    'nstack-graphs [serve | list | projects | run <auto|name|id> [--project NAME] <task> | status <run-id>]',
+    'nstack-graphs [serve | list | projects | run <name|id> [--project NAME] <task> | status <run-id>]',
   )
 }
 main()
