@@ -206,6 +206,31 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
   assert.equal((await call('actions', { runId: next.id, action: 'cancel' })).status, 'cancelled')
 })
 
+test('Trash blocks new runs and hides graphs from routing until restored', async (t) => {
+  const { api, url } = await serve(t)
+  const { call, denied } = await connectMcp(t, url)
+  const graph = await api('graphs', draft, 201)
+  const { id } = graph
+  const path = `graphs/${id}`
+  const run = await api(`${path}/runs`, { task: 'Review' }, 201)
+  await api(path, { ...graph, trashed: true }, 400, 'PUT')
+  const trash = await api(path, { ...graph, archived: true, trashed: true }, 200, 'PUT')
+  await api(path, graph, 409, 'PUT')
+  await denied('execute', { id, task: 'Review' }, /Restore/)
+  assert.ok(!(await call('list', {})).some((g) => g.id === id))
+  assert.ok(!(await call('query', { text: graph.name })).some((g) => g.id === id))
+  assert.ok((await call('list', { includeTrashed: true })).find((g) => g.id === id).trashed)
+  const restored = await call('patch', {
+    id,
+    version: trash.version,
+    archived: false,
+    trashed: false,
+  })
+  assert.deepEqual(await api(`${path}/history`), [restored, trash, graph])
+  assert.deepEqual(await api(`${path}/runs`), [run])
+  assert.equal((await call('execute', { id, task: 'Again' })).runNumber, 2)
+})
+
 test('Grok Bot receives only a ready external attempt after human approval and reports evidence over MCP', async (t) => {
   const { api, url, dir } = await serve(t)
   const { call, denied } = await connectMcp(t, url)

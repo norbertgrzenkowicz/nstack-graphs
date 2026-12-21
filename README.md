@@ -14,7 +14,9 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 
 Graphs can contain cycles for reference maps. Execution requires at least one step and no cycles.
 
-Use **Append workflow** to copy another graph into the draft and connect its entry steps to the current endpoints. Select the graph name to archive it. Restore it from **Archived** in the sidebar. Archiving preserves history.
+Use **Append workflow** to copy another graph into the draft and connect its entry steps to the current endpoints.
+
+Right-click or double-click a graph in the sidebar to rename, duplicate, archive or move it to Trash. You can also use **…** or press **Shift+F10** on a graph. A duplicate starts with its own version and run history. **Archived** and **Trash** keep the original history and block new runs. Open either section and choose **Restore** to use a graph again.
 
 Select a connection from a review or test step back to an earlier agent step and set **Loop back passes** to iterate. A negative reviewer verdict sends its evidence back to the agent as a correction and resets downstream steps, up to the pass limit; an approval continues to the next step.
 

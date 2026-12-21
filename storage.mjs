@@ -57,6 +57,7 @@ const edge = z
 export const draft = z
   .object({
     archived: z.boolean().optional(),
+    trashed: z.boolean().optional(),
     norbMode: z.boolean().optional(),
     name: z.string().trim().min(1).max(256),
     nodes: z.array(node).max(1000),
@@ -71,6 +72,7 @@ export function fail(status, message) {
 }
 
 export function validate(graph) {
+  if (graph.trashed && !graph.archived) fail(400, 'Graphs in Trash must be archived')
   for (const n of graph.nodes) {
     if ((n.effort || n.backups?.length) && !n.harness)
       fail(400, 'Effort and backups require a harness')

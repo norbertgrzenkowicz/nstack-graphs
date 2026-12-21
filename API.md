@@ -77,7 +77,9 @@ Example creation body:
 
 All shown fields are required. Set optional `archived` to `true` in a PUT or
 MCP patch to hide a graph from the sidebar and prevent new runs. Set it to
-`false` to restore it. Existing runs and versions remain available.
+`false` to restore it. Set both `archived` and `trashed` to `true` to move it
+to Trash, or both to `false` to restore from Trash. Existing runs and versions
+remain available. Neither operation cancels running work.
 Kinds are `agent`, `review`, `test`, `approval`
 and `note`. IDs use 1–128 ASCII letters, digits, `_` or `-`, excluding
 Object prototype names. All nodes and edges share one unique ID space. Both
@@ -138,11 +140,11 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 
 | Tool | Arguments |
 | --- | --- |
-| `list` | `{}` returns graph IDs, names and versions |
+| `list` | `{includeTrashed?}` returns graph IDs, names, versions and archive flags. Excludes Trash by default |
 | `read`, `render` | `{id,version?}` |
-| `query` | `{text,id?}` searches current graphs by case-insensitive substring |
+| `query` | `{text,id?}` searches current graphs by case-insensitive substring. Excludes Trash unless an ID is supplied |
 | `create` | `{name,nodes,edges,norbMode?}` |
-| `patch` | `{id,version,name?,nodes?,edges?,archived?,norbMode?}` replaces supplied fields, including entire arrays |
+| `patch` | `{id,version,name?,nodes?,edges?,archived?,trashed?,norbMode?}` replaces supplied fields, including entire arrays |
 | `models` | `{harness?}` returns available harnesses and custom workers or the requested model catalog with effort levels |
 | `skills` | `{query?}` searches skill and playbook IDs and descriptions |
 | `preview_skills` | `{id,task?,project?}` or `{draft,task?,project?}` previews automatic matches and pins |

@@ -5,7 +5,6 @@ import {
   PanelLeft,
   Search,
   Plus,
-  Workflow,
   Play,
   History,
   Trash2,
@@ -20,6 +19,7 @@ import {
   Undo2,
 } from 'lucide-react'
 import Canvas, { arrange, kindLabel, kinds, Title, Tool } from './Canvas'
+import GraphRow from './GraphRow'
 import { appendGraph } from './harness.mjs'
 import Runs from './Runs'
 import Session from './Session'
@@ -192,35 +192,34 @@ function App() {
     [run, onRun] = useState(null),
     [viewer, inspect] = useState(null),
     [versions, history] = useState([])
-  const matches = graphs.filter(
-    (g) =>
-      !g.archived &&
-      [g.name, ...g.nodes.map((n) => n.label)]
-        .join(' ')
-        .toLowerCase()
-        .includes(filter.toLowerCase()),
+  const matches = graphs.filter((g) =>
+    [g.name, ...g.nodes.map((n) => n.label)].join(' ').toLowerCase().includes(filter.toLowerCase()),
   )
   const [error, warn] = useState(''),
     [busy, lock] = useState(false),
-    [modal, dialog] = useState(null),
+    [modal, setModal] = useState(null),
     [epoch, refresh] = useState(0)
   const finder = useRef()
   const dirty = !!graph && !graphs.includes(graph)
   const current = run?.graph || graph
+  function dialog(title, target = graph) {
+    setModal(title ? { title, target } : null)
+  }
   function select(id) {
     pick(id)
     show(id ? 'edit' : null)
     onRun(null)
   }
-  function open(g) {
-    set(g)
+  function open(g, keepFilter = false) {
+    set(g || null)
     before([])
     after([])
     select(null)
     warn('')
-    search('')
-    if (mobile) toggle(false)
-    localStorage.graph = g.id
+    if (!keepFilter) search('')
+    if (mobile && g) toggle(false)
+    if (g) localStorage.graph = g.id
+    else localStorage.removeItem('graph')
     refresh((x) => x + 1)
   }
   useEffect(() => {
@@ -228,36 +227,71 @@ function App() {
       .then((gs) => {
         library(gs)
         open(
-          gs.find((g) => g.id === localStorage.graph && !g.archived) ||
-            gs.find((g) => !g.archived) ||
-            gs[0],
+          gs.find((g) => g.id === localStorage.graph && !g.archived) || gs.find((g) => !g.archived),
         )
       })
       .catch((e) => warn(e.message))
   }, [])
-  async function archive(g) {
-    if (dirty || busy) return
+  async function update(g, patch) {
+    if (busy) return
     lock(true)
     try {
-      const next = await request('/' + g.id, { ...g, archived: !g.archived }, 'PUT')
+      const next = await request('/' + g.id, { ...g, ...patch }, 'PUT')
       const all = graphs.map((item) => (item.id === g.id ? next : item))
       library(all)
-      open(next.archived ? all.find((item) => !item.archived) || next : next)
+      if (g.id === graph?.id && next.archived) open(all.find((item) => !item.archived))
+      else if (g.archived && !next.archived && !dirty) open(next)
+      else if (g.id === graph?.id) {
+        set(next)
+        before([])
+        after([])
+      }
+      warn('')
+      if (patch) dialog(null)
+      return true
     } catch (e) {
       warn(e.message)
+      return false
     } finally {
       lock(false)
     }
   }
+  function manage(g, action) {
+    const target = g.id === graph?.id ? graph : g
+    if (action === 'Rename' || action === 'Duplicate') return dialog(action, target)
+    if (action === 'Restore') return update(target, { archived: false, trashed: false })
+    if (action === 'Archive') return update(target, { archived: true })
+    if (action === 'Move to Trash') return update(target, { archived: true, trashed: true })
+  }
+  async function choose(g) {
+    if (g.id === graph?.id) {
+      if (mobile) toggle(false)
+    } else if (await save()) open(g, true)
+  }
+  function row(g) {
+    return (
+      <GraphRow
+        key={g.id}
+        graph={g}
+        active={g.id === graph?.id}
+        busy={busy}
+        open={choose}
+        manage={manage}
+      />
+    )
+  }
   useEffect(() => {
-    if (!graph || dirty || busy) return
+    if (!graphs.length || dirty || busy || modal) return
     const controller = new AbortController()
     const id = setInterval(async () => {
       try {
         const gs = await request()
         if (controller.signal.aborted) return
-        const latest = gs.find((g) => g.id === graph.id)
-        if (latest && latest.version !== graph.version) {
+        const latest = gs.find((g) => g.id === graph?.id)
+        if (latest?.archived || (!graph && gs.some((g) => !g.archived))) {
+          library(gs)
+          open(gs.find((g) => !g.archived))
+        } else if (latest && latest.version !== graph.version) {
           library(gs)
           set(latest)
           before([])
@@ -265,14 +299,14 @@ function App() {
         } else if (
           gs.some((g) => !graphs.some((old) => old.id === g.id && old.version === g.version))
         )
-          library(gs.map((g) => (g.id === graph.id ? graph : g)))
+          library(gs.map((g) => (g.id === graph?.id ? graph : g)))
       } catch {}
     }, 4000)
     return () => {
       clearInterval(id)
       controller.abort()
     }
-  }, [graph, graphs, dirty, busy])
+  }, [graph, graphs, dirty, busy, modal])
   function change(p) {
     if (!busy) {
       before([...past.slice(-99), graph])
@@ -298,23 +332,8 @@ function App() {
     }
   }
   async function save() {
-    if (!dirty) return true
     if (busy) return false
-    lock(true)
-    try {
-      const saved = await request('/' + graph.id, graph, 'PUT')
-      library(graphs.map((g) => (g.id === graph.id ? saved : g)))
-      set(saved)
-      before([])
-      after([])
-      warn('')
-      return true
-    } catch (e) {
-      warn(e.message)
-      return false
-    } finally {
-      lock(false)
-    }
+    return !dirty || update(graph)
   }
   function add(parent) {
     const node = {
@@ -396,19 +415,17 @@ function App() {
     const name = e.target.elements.title.value.trim()
     const norbMode = e.target.elements.norbMode.checked
     if (!name || busy) return
-    if (modal === 'Rename') {
-      change({ name, norbMode })
-      dialog(null)
-      return
-    }
-    if (dirty && modal !== 'Duplicate' && !(await save())) return
+    const { title, target } = modal
+    if (title === 'Rename') return update(target, { name, norbMode })
+    const copy = title === 'Duplicate'
+    if (dirty && !(copy && target === graph) && !(await save())) return
     lock(true)
     try {
       const g = await request('', {
         name,
         norbMode,
-        nodes: modal === 'Duplicate' ? graph.nodes : [],
-        edges: modal === 'Duplicate' ? graph.edges : [],
+        nodes: copy ? target.nodes : [],
+        edges: copy ? target.edges : [],
       })
       library((gs) => [g, ...gs])
       open(g)
@@ -419,7 +436,10 @@ function App() {
       lock(false)
     }
   }
-  if (!graph) return <p>{error || 'Opening graphs…'}</p>
+  if (!graphs.length) return <p>{error || 'Opening graphs…'}</p>
+  const active = matches.filter((g) => !g.archived)
+  const archived = matches.filter((g) => g.archived && !g.trashed)
+  const trash = matches.filter((g) => g.trashed)
   const running = panel?.startsWith('run')
   async function openRuns(next) {
     if (next === 'run-new' && !(await save())) return
@@ -457,46 +477,27 @@ function App() {
               />
               <kbd>{/Mac/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd>
             </div>
-            <button className="new" onClick={() => dialog('New graph')}>
+            <button className="new" disabled={busy} onClick={() => dialog('New graph')}>
               <Plus size={18} /> New graph
             </button>
             <div className="group">Graphs</div>
-            {matches.map((g) => (
-              <button
-                key={g.id}
-                className={'row ' + (g.id === graph.id ? 'active' : '')}
-                onClick={async () => {
-                  if (g.id === graph.id) {
-                    if (mobile) toggle(false)
-                    return
-                  }
-                  if (await save()) open(g)
-                }}
-              >
-                <Workflow size={16} />
-                <span>{g.name}</span>
-              </button>
-            ))}
+            {active.map(row)}
             {!matches.length && <p className="group">No matching graphs</p>}
-            {graphs.some((g) => g.archived) && (
+            {!!archived.length && (
               <details>
                 <summary>Archived</summary>
-                {graphs
-                  .filter((g) => g.archived)
-                  .map((g) => (
-                    <button
-                      className="row"
-                      disabled={dirty || busy}
-                      key={g.id}
-                      onClick={() => archive(g)}
-                    >
-                      Restore {g.name}
-                    </button>
-                  ))}
+                {archived.map(row)}
+              </details>
+            )}
+            {!!trash.length && (
+              <details>
+                <summary>Trash</summary>
+                {trash.map(row)}
               </details>
             )}
             <div className="foot">
               <button
+                disabled={!graph}
                 onClick={async () => {
                   try {
                     history(await request('/' + graph.id + '/history'))
@@ -515,6 +516,41 @@ function App() {
           </aside>
         </>
       )}
+      {workspace()}
+      {graphDialog()}
+      {error && (
+        <div className="error">
+          {error.startsWith('Graph changed') ? 'Graph changed. Save a copy or refresh.' : error}
+          {dirty && error.startsWith('Graph changed') && (
+            <button
+              onClick={() => {
+                warn('')
+                dialog('Duplicate')
+              }}
+            >
+              Save a copy
+            </button>
+          )}
+          <Tool title="Dismiss" icon={X} onClick={() => warn('')} />
+        </div>
+      )}
+    </>
+  )
+
+  function workspace() {
+    if (!graph) {
+      return (
+        <main className="no-graphs">
+          {!side && <Tool title="Open sidebar" icon={PanelLeft} onClick={() => toggle(true)} />}
+          <p>No active graphs. Create one or restore a graph from the sidebar.</p>
+          <button className="play" onClick={() => dialog('New graph')}>
+            <Plus size={16} />
+            Create a graph
+          </button>
+        </main>
+      )
+    }
+    return (
       <main>
         <div className="bar">
           {!side && <Tool title="Open sidebar" icon={PanelLeft} onClick={() => toggle(true)} />}
@@ -646,7 +682,7 @@ function App() {
                       Copy steps after the last steps of this graph. The original stays independent.
                     </span>
                     {graphs
-                      .filter((g) => g.id !== graph.id && g.nodes.length)
+                      .filter((g) => !g.trashed && g.id !== graph.id && g.nodes.length)
                       .map((g) => (
                         <button key={g.id} onClick={() => append(g)}>
                           {g.name} · {g.nodes.length}
@@ -702,81 +738,59 @@ function App() {
           )}
         </div>
       </main>
-      {modal && (
-        <dialog
-          ref={(el) => {
-            if (el && !el.open) el.showModal()
-          }}
-          onCancel={() => dialog(null)}
-        >
-          <form onSubmit={submit}>
-            <header>
-              {modal}
-              <Tool title="Close" icon={X} onClick={() => dialog(null)} />
-            </header>
+    )
+  }
+
+  function graphDialog() {
+    if (!modal) return null
+    const { title, target } = modal
+    return (
+      <dialog
+        ref={(el) => {
+          if (el && !el.open) el.showModal()
+        }}
+        onCancel={() => dialog(null)}
+      >
+        <form onSubmit={submit}>
+          <header>
+            {title}
+            <Tool title="Close" icon={X} onClick={() => dialog(null)} />
+          </header>
+          <input
+            autoFocus
+            required
+            aria-label="Graph name"
+            placeholder="Graph name"
+            name="title"
+            defaultValue={
+              title === 'Rename' ? target.name : title === 'Duplicate' ? target.name + ' copy' : ''
+            }
+          />
+          <label className="norb-default">
             <input
-              autoFocus
-              required
-              aria-label="Graph name"
-              placeholder="Graph name"
-              name="title"
-              defaultValue={
-                modal === 'Rename' ? graph.name : modal === 'Duplicate' ? graph.name + ' copy' : ''
-              }
+              type="checkbox"
+              name="norbMode"
+              defaultChecked={title === 'New graph' || !!target.norbMode}
+              aria-label="NORB mode"
             />
-            <label className="norb-default">
-              <input
-                type="checkbox"
-                name="norbMode"
-                defaultChecked={modal === 'New graph' || !!graph.norbMode}
-                aria-label="NORB mode"
-              />
-              <span>
-                NORB mode
-                <small>Automatically select skills for each step unless you override it.</small>
-              </span>
-            </label>
-            {error && <p>{error}</p>}
-            <button disabled={busy} className="play">
-              {modal === 'Rename' ? 'Rename' : 'Create graph'}
-            </button>
-            {modal === 'Rename' && (
-              <button
-                type="button"
-                disabled={dirty || busy}
-                onClick={() => {
-                  dialog(null)
-                  archive(graph)
-                }}
-              >
-                {graph.archived
-                  ? 'Restore graph'
-                  : dirty
-                    ? 'Save before archiving'
-                    : 'Archive graph'}
-              </button>
-            )}
-          </form>
-        </dialog>
-      )}
-      {error && (
-        <div className="error">
-          {error.startsWith('Graph changed') ? 'Graph changed. Save a copy or refresh.' : error}
-          {dirty && error.startsWith('Graph changed') && (
-            <button
-              onClick={() => {
-                warn('')
-                dialog('Duplicate')
-              }}
-            >
-              Save a copy
+            <span>
+              NORB mode
+              <small>Automatically select skills for each step unless you override it.</small>
+            </span>
+          </label>
+          {error && <p>{error}</p>}
+          <button disabled={busy} className="play">
+            {title === 'Rename' ? 'Rename' : 'Create graph'}
+          </button>
+          {title === 'Rename' && (
+            <button type="button" disabled={busy} onClick={() => manage(target, 'Archive')}>
+              Archive graph
             </button>
           )}
-          <Tool title="Dismiss" icon={X} onClick={() => warn('')} />
-        </div>
-      )}
-    </>
-  )
+        </form>
+      </dialog>
+    )
+  }
 }
 createRoot(document.getElementById('root')).render(
   <ModelCatalog>

@@ -174,6 +174,77 @@ kbd,
 .row {
   color: #c8c8d0;
 }
+.graph-row {
+  position: relative;
+}
+.graph-row .row {
+  width: 100%;
+  padding-right: 38px;
+}
+.graph-more {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 30px;
+  min-height: 30px;
+  color: var(--muted);
+}
+@media (hover: hover) and (pointer: fine) {
+  .graph-row:not(:hover, :focus-within) .graph-more[aria-expanded='false'] {
+    opacity: 0;
+  }
+}
+.graph-row:has(:popover-open) .row:not(.active) {
+  background: #ffffff0d;
+}
+.graph-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  width: min(196px, 96vw);
+  max-height: calc(100dvh - 12px);
+  background: #202023;
+  color: #eeeef0;
+  border: 1px solid #39393e;
+  border-radius: 11px;
+  box-shadow: 0 8px 28px #0006;
+}
+.graph-menu > div {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 10px 8px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.graph-menu button {
+  justify-content: start;
+  width: 100%;
+  gap: 10px;
+}
+.graph-menu .danger {
+  color: #ffa5a1;
+  margin-top: 7px;
+  position: relative;
+}
+.graph-menu .danger::before {
+  content: '';
+  position: absolute;
+  inset: -4px 4px auto;
+  border-top: 1px solid #39393e;
+}
+.no-graphs {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  color: var(--muted);
+  padding: 16px;
+}
+.no-graphs .tool {
+  position: absolute;
+  inset: 12px auto auto 12px;
+}
 .active {
   background: #29292e;
   color: white;
@@ -744,6 +815,21 @@ aside summary {
 .error {
   bottom: auto;
   top: 76px;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .graph-row .row,
+  .graph-menu button {
+    min-height: 44px;
+  }
+  .graph-row .row {
+    padding-right: 44px;
+  }
+  .graph-more {
+    top: 0;
+    right: 0;
+    min-height: 44px;
+    width: 44px;
+  }
 }
 @media (max-width: 760px) {
   .bar .save:disabled span {

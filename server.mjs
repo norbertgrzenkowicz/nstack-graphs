@@ -171,8 +171,21 @@ function mcp(store, runs) {
     runs.preview,
   )
   tool('projects', 'List project names available for isolated runs.', {}, runs.projects)
-  tool('list', 'List graph IDs, names and current versions.', {}, () =>
-    store.list().map(({ id, name, version }) => ({ id, name, version })),
+  tool(
+    'list',
+    'List graph IDs, names, versions and archive state. Trash is excluded by default.',
+    { includeTrashed: z.boolean().optional() },
+    ({ includeTrashed }) =>
+      store
+        .list()
+        .filter((g) => includeTrashed || !g.trashed)
+        .map(({ id, name, version, archived, trashed }) => ({
+          id,
+          name,
+          version,
+          archived,
+          trashed,
+        })),
   )
   tool('read', 'Read a graph at the latest or a specific version.', ref, (a) =>
     store.read(a.id, a.version),
@@ -187,7 +200,7 @@ function mcp(store, runs) {
         Object.values(item).some(
           (value) => typeof value === 'string' && value.toLowerCase().includes(term),
         )
-      return (a.id ? [store.read(a.id)] : store.list())
+      return (a.id ? [store.read(a.id)] : store.list().filter((g) => !g.trashed))
         .map((g) => ({
           ...g,
           nodes: g.nodes.filter(matches),
@@ -205,7 +218,7 @@ function mcp(store, runs) {
   )
   tool(
     'patch',
-    'Update supplied fields at current version, including norbMode and node skills. Arrays replace whole arrays.',
+    'Update fields at current version. Arrays replace whole arrays. Set archived and trashed to true to move to Trash, both false to restore.',
     draft.partial().extend({
       id: identifier,
       version: revision,
