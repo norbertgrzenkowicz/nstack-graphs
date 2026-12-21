@@ -77,9 +77,11 @@ export function arrange(graph) {
     .setGraph({ nodesep: 70, ranksep: 96 })
     .setDefaultEdgeLabel(() => ({}))
   graph.nodes.forEach((n) => layout.setNode(n.id, { width: 238, height: 76 }))
-  graph.edges.forEach((e) =>
-    layout.setEdge(e.source, e.target, e.label ? { width: 160, height: 26 } : {}),
-  )
+  graph.edges
+    .filter((e) => !e.loop)
+    .forEach((e) =>
+      layout.setEdge(e.source, e.target, e.label ? { width: 160, height: 26 } : {}),
+    )
   dagre.layout(layout)
   return graph.nodes.map((n) => ({
     ...n,

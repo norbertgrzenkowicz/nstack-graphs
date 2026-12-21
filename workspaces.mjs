@@ -195,8 +195,13 @@ export function createWorkspaces(dir, db) {
     const { root, base } = project(run)
     const tips = dependencies(run, node)
     if (correction && attempt > 1) {
-      const previous = read(run, key(run.id, node.id, attempt - 1))?.tip
-      if (previous) tips.add(previous)
+      for (let prev = attempt - 1; prev >= 1; prev--) {
+        const previous = read(run, key(run.id, node.id, prev))?.tip
+        if (previous) {
+          tips.add(previous)
+          break
+        }
+      }
     }
     const start = combine(root, base, tips)
     const name = key(run.id, node.id, attempt)

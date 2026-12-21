@@ -95,12 +95,34 @@ function change(run, nodeId, status, output = '', start = false, nextBackup = 0,
   run.updatedAt = at
 }
 
+function activeCorrection(run, nodeId) {
+  for (let i = run.events.length - 1; i >= 0; i--) {
+    const event = run.events[i]
+    if (event.nodeId !== nodeId) continue
+    if (event.correction) return event.correction
+    if (event.status === 'passed') return undefined
+    if (event.status === 'pending' && !event.backup) return undefined
+  }
+  return undefined
+}
+
+function reviewRounds(run, nodeId) {
+  let count = 0
+  for (let i = run.events.length - 1; i >= 0; i--) {
+    const event = run.events[i]
+    if (event.nodeId !== nodeId) continue
+    if (event.restarted) break
+    if (event.round) count++
+  }
+  return count
+}
+
 function rejectLoop(run, nodeId, output, deps) {
   const edge = deps.loops.get(nodeId)
   if (!edge) return false
-  const step = run.steps[nodeId]
-  change(run, nodeId, 'failed', output)
-  if (step.attempts >= edge.loop) return true
+  const round = reviewRounds(run, nodeId) + 1
+  change(run, nodeId, 'failed', output, false, 0, { round })
+  if (round >= edge.loop) return true
   const affected = new Set([edge.target])
   for (const id of affected) {
     for (const child of deps.children.get(id)) affected.add(child)
@@ -169,11 +191,22 @@ function apply(run, { action, nodeId, output = '', attempt }, deps) {
     for (const [id, step] of entries) {
       if (step.status === 'cancelled') {
         const previous = run.events.findLast((e) => e.nodeId === id && e.status !== 'cancelled')
+        const correction = activeCorrection(run, id)
+        const extra = correction ? { correction } : {}
         if (previous?.status === 'running')
-          change(run, id, 'waiting', 'Interrupted. Verify the result before passing or failing.')
-        else change(run, id, previous?.status ?? 'pending', previous?.output)
+          change(run, id, 'waiting', 'Interrupted. Verify the result before passing or failing.', false, 0, extra)
+        else change(run, id, previous?.status ?? 'pending', previous?.output, false, 0, previous?.status === 'pending' || previous?.status === 'waiting' ? extra : {})
       } else if (step.status === 'running') {
-        change(run, id, 'waiting', 'Interrupted. Verify the result before passing or failing.')
+        const correction = activeCorrection(run, id)
+        change(
+          run,
+          id,
+          'waiting',
+          'Interrupted. Verify the result before passing or failing.',
+          false,
+          0,
+          correction ? { correction } : {},
+        )
       }
     }
     return
@@ -194,9 +227,12 @@ function apply(run, { action, nodeId, output = '', attempt }, deps) {
     const affected = new Set([nodeId])
     for (const id of affected) {
       for (const child of children.get(id)) affected.add(child)
-      change(run, id, 'pending', id === nodeId ? output : '')
+      change(run, id, 'pending', id === nodeId ? output : '', false, 0, { restarted: true })
     }
-  } else if (action === 'retry' && step.status === 'failed') change(run, nodeId, 'pending', output)
+  } else if (action === 'retry' && step.status === 'failed') {
+    const correction = activeCorrection(run, nodeId)
+    change(run, nodeId, 'pending', output, false, 0, correction ? { correction } : {})
+  }
   else if (['pass', 'fail'].includes(action) && step.status === 'waiting') {
     if (attempt !== step.attempts)
       throw Error('Run attempt changed. Review the current evidence again.')
@@ -278,8 +314,10 @@ export function createEngine(dir) {
     if (status === 'unavailable') {
       const node = run.graph.nodes.find((n) => n.id === nodeId)
       const next = (run.steps[nodeId].backup ?? 0) + 1
+      const correction = activeCorrection(run, nodeId)
       change(run, nodeId, 'failed', output)
-      if (node.backups?.[next - 1]) change(run, nodeId, 'pending', '', false, next)
+      if (node.backups?.[next - 1])
+        change(run, nodeId, 'pending', '', false, next, correction ? { correction } : {})
     } else if (!(status === 'failed' && rejected === 'rejected' && rejectLoop(run, nodeId, output, deps)))
       change(run, nodeId, status, output)
     drive(run, saved.revision, deps)

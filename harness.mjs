@@ -7,3 +7,24 @@ export function attemptRoute(node, step) {
 export function external(route) {
   return route.harness === grokBot.harness
 }
+
+export function appendGraph(graph, other, uid) {
+  const ids = new Map(other.nodes.map((n) => [n.id, uid()]))
+  const nodes = [...graph.nodes, ...other.nodes.map((n) => ({ ...n, id: ids.get(n.id) }))]
+  const edges = [
+    ...graph.edges,
+    ...other.edges.map((e) => ({
+      ...e,
+      id: uid(),
+      source: ids.get(e.source),
+      target: ids.get(e.target),
+    })),
+  ]
+  const ends = graph.nodes.filter((n) => !graph.edges.some((e) => !e.loop && e.source === n.id))
+  const roots = other.nodes.filter((n) => !other.edges.some((e) => !e.loop && e.target === n.id))
+  if (edges.length + ends.length * roots.length > 5000 || nodes.length > 1000) return null
+  for (const end of ends)
+    for (const root of roots)
+      edges.push({ id: uid(), source: end.id, target: ids.get(root.id), label: '' })
+  return { nodes, edges }
+}

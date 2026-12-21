@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { seeds } from './seeds.mjs'
 import { createApp } from './server.mjs'
 import { installSkills } from './skill-fixture.mjs'
 
@@ -425,4 +426,96 @@ test('version growth cannot publish an unreadable graph', async (t) => {
     (await api('graphs')).find((item) => item.id === graph.id),
     graph,
   )
+})
+
+test('auto skill routing prioritizes task intent over reusable seed prompts', async (t) => {
+  const { api, dir } = await serve(t)
+  const old = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (old) process.env.NSTACK_SKILLS_DIR = old
+    else delete process.env.NSTACK_SKILLS_DIR
+  })
+  const root = join(dir, 'prod-skills')
+  process.env.NSTACK_SKILLS_DIR = root
+  const skillIds = [
+    'norb-mode',
+    'tdd',
+    'codebase-design',
+    'principle-prove-it-works',
+    'blast-radius',
+    'write-swift',
+    'mobile-native',
+    'typescript-best-practices',
+    'unslop',
+    'better-writing',
+    'naturalna-polszczyzna',
+    'show-me-your-work',
+    'principle-truth-bank-only',
+    'principle-separate-create-and-publish',
+    'synthetic-panel',
+  ]
+  for (const id of skillIds) {
+    mkdirSync(join(root, id), { recursive: true })
+    writeFileSync(join(root, id, 'SKILL.md'), `---\nname: ${id}\ndescription: ${id}\n---\n${id}`)
+  }
+  const norb = join(root, 'norb-mode')
+  mkdirSync(join(norb, 'playbooks'), { recursive: true })
+  mkdirSync(join(norb, 'references'), { recursive: true })
+  for (const pb of ['feature', 'bug-fix', 'release-cut', 'marketing-campaign']) {
+    writeFileSync(join(norb, 'playbooks', `${pb}.md`), `# ${pb}`)
+  }
+  writeFileSync(join(norb, 'references/precedence.md'), '# precedence')
+  writeFileSync(
+    join(norb, 'graph-routes.json'),
+    JSON.stringify([
+      {
+        match: ['implement', 'implementation', 'build'],
+        when: ['ios', 'swiftui'],
+        playbook: 'feature',
+        agent: ['write-swift', 'mobile-native'],
+      },
+      {
+        match: ['reproduce', 'regression', 'bug', 'bugfix', 'crash', 'fix a bug'],
+        playbook: 'bug-fix',
+        agent: ['tdd'],
+        test: ['tdd'],
+      },
+      { match: ['swift', 'swiftui', 'xcode', 'xcodeproj'], agent: ['write-swift'], review: ['write-swift'] },
+      { match: ['typescript', 'tsconfig'], agent: ['typescript-best-practices'], review: ['typescript-best-practices'] },
+      { match: ['in polish', 'po polsku', 'polish prose'], agent: ['naturalna-polszczyzna'], review: ['naturalna-polszczyzna'] },
+      { match: ['marketing', 'campaign', 'product launch'], playbook: 'marketing-campaign' },
+      { match: ['implement', 'implementation', 'feature', 'build a feature'], playbook: 'feature' },
+    ]),
+  )
+
+  const ship = seeds.find((s) => s.name === 'Ship a change')
+  const growth = seeds.find((s) => s.name === 'Growth creative')
+  const release = seeds.find((s) => s.name === 'App release')
+
+  const swiftCrash = await api('skills/preview', { draft: ship, task: 'Fix a SwiftUI crash in checkout' })
+  for (const step of ['scope', 'implement', 'verify', 'review']) {
+    const ids = swiftCrash[step].items.map((i) => i.id)
+    assert.ok(ids.includes('playbook:bug-fix'), `${step} missing bug-fix: ${ids}`)
+    assert.ok(!ids.includes('playbook:feature'), `${step} got conflicting feature: ${ids}`)
+  }
+  assert.ok(swiftCrash.implement.items.some((i) => i.id === 'write-swift'))
+
+  const tsFeature = await api('skills/preview', { draft: ship, task: 'Implement a TypeScript feature' })
+  for (const step of ['scope', 'implement', 'verify', 'review']) {
+    const ids = tsFeature[step].items.map((i) => i.id)
+    assert.ok(ids.includes('playbook:feature'), `${step} missing feature: ${ids}`)
+    assert.ok(!ids.includes('playbook:bug-fix'), `${step} got wrong bug-fix: ${ids}`)
+  }
+  assert.ok(tsFeature.implement.items.some((i) => i.id === 'typescript-best-practices'))
+
+  const enHooks = await api('skills/preview', { draft: growth, task: 'Write three English marketing hooks' })
+  assert.ok(!enHooks.variants.items.some((i) => i.id === 'naturalna-polszczyzna'))
+  const plHooks = await api('skills/preview', { draft: growth, task: 'Write three marketing hooks in Polish' })
+  assert.ok(plHooks.variants.items.some((i) => i.id === 'naturalna-polszczyzna'))
+
+  const iosRelease = await api('skills/preview', { draft: release, task: 'Prepare an iOS release' })
+  const webIds = iosRelease.web.items.map((i) => i.id)
+  assert.ok(!webIds.includes('write-swift'), `web got write-swift: ${webIds}`)
+  assert.ok(!webIds.includes('mobile-native'), `web got mobile-native: ${webIds}`)
+  assert.ok(!webIds.includes('playbook:feature'), `web got feature: ${webIds}`)
 })

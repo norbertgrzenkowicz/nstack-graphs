@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createEngine, replay } from './engine.mjs'
+import { appendGraph } from './harness.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
+import { seeds } from './seeds.mjs'
 import { installSkills } from './skill-fixture.mjs'
 
 function fixture(t) {
@@ -552,6 +554,98 @@ else console.log('submit must not run')
   assert.equal(run.steps.reviewer.attempts, 2)
   assert.equal(run.steps.reviewer.status, 'failed')
   assert.equal(run.steps.submit.status, 'pending')
+})
+
+test('review loop preserves correction across backup fallback and excludes provider failures from loop cap', async (t) => {
+  const { dir, open } = fixture(t)
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['PATH', 'NSTACK_HARNESSES', 'NSTACK_WORKSPACE_ROOT']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  installHarnesses(dir)
+  process.env.NSTACK_WORKSPACE_ROOT = join(dir, 'scratch')
+  const agyPath = join(dir, 'agy')
+  writeFileSync(
+    agyPath,
+    `#!${process.execPath}
+const args = process.argv.slice(2)
+const prompt = args[args.indexOf('-p') + 1] || ''
+if (args[0] === 'models') {
+  console.log('gemini-high\\tGemini (High)\\ngemini-low\\tGemini (Low)')
+  process.exit(0)
+}
+let text
+if (prompt.includes('Step: doer')) {
+  text = prompt.includes('"correction":"needs fix"') ? 'fixed work' : 'first draft'
+} else if (prompt.includes('Step: reviewer')) {
+  const ok = prompt.includes('"doer":"fixed work"')
+  text = JSON.stringify({ passed: ok, output: ok ? 'approved' : 'needs fix' })
+} else {
+  text = 'done'
+}
+console.log(JSON.stringify({ type: 'result', subtype: 'success', result: text }))
+`,
+    { mode: 0o700 },
+  )
+  const engine = open()
+  const signedOut = { harness: 'claude', model: 'opus', effort: 'high' }
+  const backup = { harness: 'agy', model: 'gemini', effort: 'high' }
+  const g = graph(
+    [
+      ['doer', 'agent', 'Do'],
+      ['reviewer', 'review', 'Review'],
+      ['submit', 'agent', 'Submit'],
+    ],
+    [
+      ['doer', 'reviewer'],
+      ['reviewer', 'submit'],
+      ['reviewer', 'doer', 2],
+    ],
+  )
+  Object.assign(g.nodes[0], { label: 'doer' }, signedOut, { backups: [backup] })
+  Object.assign(g.nodes[1], { label: 'reviewer' }, signedOut, { backups: [backup] })
+  Object.assign(g.nodes[2], { label: 'submit' }, backup)
+  const run = await settled(engine, engine.start(g, 'Loop with backups'))
+  assert.equal(run.status, 'passed')
+  assert.equal(run.steps.doer.output, 'fixed work')
+  assert.equal(run.steps.doer.attempts, 4)
+  assert.equal(run.steps.reviewer.attempts, 4)
+  assert.equal(run.steps.submit.status, 'passed')
+  assert.deepEqual(replay(run), run)
+})
+
+test('appendGraph ignores loop edges so looped seed workflows connect properly', () => {
+  const base = graph(
+    [
+      ['prep', 'agent', 'Prep'],
+      ['gate', 'approval', 'Approve'],
+    ],
+    [['prep', 'gate']],
+  )
+  let seq = 0
+  const uid = () => `n${++seq}`
+  for (const name of ['Adversarial loop', 'UI from inspiration']) {
+    const seed = seeds.find((s) => s.name === name)
+    assert.ok(seed, `missing seed ${name}`)
+    const combined = appendGraph(base, seed, uid)
+    assert.ok(combined)
+    const linksFromGate = combined.edges.filter((e) => !e.loop && e.source === 'gate')
+    assert.equal(linksFromGate.length, 1, `${name} should connect after gate`)
+    const rootNode = combined.nodes.find((n) => n.id === linksFromGate[0].target)
+    assert.equal(rootNode.label, seed.nodes[0].label)
+    const chained = appendGraph(combined, base, uid)
+    assert.ok(chained)
+    const chainedLinks = chained.edges.filter(
+      (e) => !e.loop && !combined.edges.some((prev) => prev.id === e.id) && e.source !== e.target,
+    )
+    assert.ok(
+      chainedLinks.some((e) => combined.nodes.some((n) => n.id === e.source) && e.source !== 'gate'),
+      `${name} should expose an exit node when followed by another graph`,
+    )
+  }
 })
 
 test('nested gates can both loop back to the same agent', async (t) => {

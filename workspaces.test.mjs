@@ -178,6 +178,38 @@ test('loop corrections build on the previous attempt snapshot', (t) => {
   assert.match(done.diff, /\+fixed/)
 })
 
+test('loop corrections walk back past failed attempts without a tip', (t) => {
+  const { run, ws, start } = fixture(t, [
+    ['doer', 'reviewer'],
+    ['reviewer', 'doer', 2],
+  ])
+  const first = start('doer')
+  write(first.cwd, 'work', 'first\n')
+  first.finish()
+  const failedAttempt = {
+    node: { id: 'doer', kind: 'agent' },
+    runId: run.id,
+    attempt: 2,
+    correction: 'fix it',
+  }
+  run.steps.doer = { attempts: 2 }
+  const second = ws.prepare(run, failedAttempt)
+  write(second.cwd, 'work', 'broken\n')
+  ws.finish(run, failedAttempt, false)
+  const backupAttempt = {
+    node: { id: 'doer', kind: 'agent' },
+    runId: run.id,
+    attempt: 3,
+    correction: 'fix it',
+  }
+  run.steps.doer = { attempts: 3 }
+  const backup = ws.prepare(run, backupAttempt)
+  assert.equal(read(backup.cwd, 'work'), 'first\n')
+  write(backup.cwd, 'work', 'fixed\n')
+  const done = ws.finish(run, backupAttempt, true)
+  assert.match(done.diff, /\+fixed/)
+})
+
 test('merge conflicts stop before launch; retry uses the latest attempt only', (t) => {
   const { start, root } = fixture(t, [
     ['left', 'test'],

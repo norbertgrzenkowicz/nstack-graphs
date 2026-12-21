@@ -20,6 +20,7 @@ import {
   Undo2,
 } from 'lucide-react'
 import Canvas, { arrange, kindLabel, kinds, Title, Tool } from './Canvas'
+import { appendGraph } from './harness.mjs'
 import Runs from './Runs'
 import Session from './Session'
 import ModelPicker, { ModelCatalog } from './ModelPicker'
@@ -341,27 +342,12 @@ function App() {
       change({ edges: [...graph.edges, { source, target, id: uid(), label: '' }] })
   }
   function append(other) {
-    const ids = new Map(other.nodes.map((n) => [n.id, uid()]))
-    const nodes = [...graph.nodes, ...other.nodes.map((n) => ({ ...n, id: ids.get(n.id) }))]
-    const edges = [
-      ...graph.edges,
-      ...other.edges.map((e) => ({
-        ...e,
-        id: uid(),
-        source: ids.get(e.source),
-        target: ids.get(e.target),
-      })),
-    ]
-    const ends = graph.nodes.filter((n) => !graph.edges.some((e) => e.source === n.id))
-    const roots = other.nodes.filter((n) => !other.edges.some((e) => e.target === n.id))
-    if (edges.length + ends.length * roots.length > 5000 || nodes.length > 1000) {
+    const combined = appendGraph(graph, other, uid)
+    if (!combined) {
       warn('Combined graph is too large')
       return
     }
-    for (const end of ends)
-      for (const root of roots)
-        edges.push({ id: uid(), source: end.id, target: ids.get(root.id), label: '' })
-    change({ nodes: arrange({ nodes, edges }), edges })
+    change({ nodes: arrange(combined), edges: combined.edges })
     select(null)
     refresh(epoch + 1)
   }

@@ -106,9 +106,12 @@ function matches(rules, text, source, context) {
   })
 }
 
-function auto(node, catalog, context, checks) {
-  const step = `${node.label ?? ''} ${node.prompt ?? ''}`
-  const local = matches(catalog.rules, step, 'Step', context.text + words(step))
+function auto(node, catalog, context, checks, pins = []) {
+  const label = node.label ?? ''
+  const step = `${label} ${node.prompt ?? ''}`
+  let local = matches(catalog.rules, label, 'Step', context.text)
+  if (!local.length && !context.matches.length && !pins.length)
+    local = matches(catalog.rules, node.prompt ?? '', 'Step', context.text)
   const picks = new Map()
   if (node.kind === 'test' && checks?.size) {
     const ids = [...checks.keys()]
@@ -121,19 +124,22 @@ function auto(node, catalog, context, checks) {
   }
   const relevant = (rule) => rule[node.kind]?.some((id) => catalog.files.has(id))
   const specific = local.find((rule) => rule.when && relevant(rule))
-  const candidates = specific
-    ? [specific]
-    : local.some(relevant)
-      ? local
-      : [...local, ...context.matches]
-  const playbook = candidates.find((rule) => rule.playbook)
+  const candidates = specific ? [specific, ...context.matches] : [...local, ...context.matches]
+  const hasPinnedPlaybook = pins.some((id) => id.startsWith('playbook:'))
+  const playbook = hasPinnedPlaybook
+    ? null
+    : context.matches.find((rule) => rule.playbook) ??
+      (!context.matches.length ? local.find((rule) => rule.playbook) : null)
   for (const rule of candidates) {
     for (const id of rule[node.kind] ?? []) {
       if (picks.size < 3 && catalog.files.has(id) && !picks.has(id)) picks.set(id, rule.reason)
     }
   }
   if (playbook) picks.set(`playbook:${playbook.playbook}`, playbook.reason)
-  if (candidates.some((rule) => ['design-ui', 'visual-parity'].includes(rule.playbook)))
+  if (
+    ['design-ui', 'visual-parity'].includes(playbook?.playbook) ||
+    pins.some((id) => ['playbook:design-ui', 'playbook:visual-parity'].includes(id))
+  )
     picks.set('norb:precedence', 'Design pack precedence')
   return picks
 }
@@ -176,7 +182,7 @@ export function createSkills(db) {
           }
         }
         if (node.kind === 'test' && project) checks ??= projectSkills(project)
-        for (const [id, reason] of auto(node, installed, context, checks))
+        for (const [id, reason] of auto(node, installed, context, checks, pins))
           if (!picks.has(id)) picks.set(id, reason)
       }
       let bytes = 0
