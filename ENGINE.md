@@ -3,9 +3,11 @@
 Run statuses: `running`, `waiting`, `failed`, `passed`, `cancelled`.
 Step statuses: `pending`, `running`, `waiting`, `failed`, `passed`, `cancelled`.
 
-Call `createEngine(dir)` with a private state directory. Methods are synchronous.
-`start(graph, task)`, `get(runId)` and `action(runId, { action, nodeId, attempt, output })`
+Call `createEngine(dir)` with a private state directory.
+`start(graph, task, project?)`, `get(runId)` and `action(runId, { action, nodeId, attempt, output })`
 return a run. `list(graphId)` returns newest first. Omit graphId for all runs.
+`projects()` lists configured names. `await recording(runId, nodeId, attempt)`
+retrieves live or archived output. `await cleanup()` runs the hourly sweep on demand.
 
 All incoming edges must pass. Edge labels are descriptive. All ready handoffs
 open together. `pass` or `fail` resolves a waiting step. `retry` starts one
@@ -56,11 +58,16 @@ engine.close()
 
 Set `NSTACK_GRAPH_WORKERS='{"local":"/absolute/path/to/trusted-worker"}'`
 before creating the engine. Each exact model name maps to one trusted executable.
-It runs with the server's environment and permissions. Use a worker that treats
+Direct workers inherit the server environment. Rex workers inherit the pane
+environment plus `PATH` and `NSTACK_*` from the server via a private Unix socket.
+The same socket carries the request and result, so terminal output is never
+parsed to decide whether a gate passed. Use a worker that treats
 inputs as data. The graph supplies neither a command nor arguments.
 
 The worker receives one JSON line on stdin with `runId`, `task`, `node`,
 `attempt` (starts at 1) and `inputs` (direct dependency IDs to outputs).
+Managed workers start in `NSTACK_STEP_CWD`. Project runs set `NSTACK_RUN_PROJECT`.
+Reviews and tests get `NSTACK_READ_ONLY=1`; custom workers must enforce this.
 Exit 0 and keep stdout and stderr within 64 KiB each. Nonzero exits fail with
 stderr or a diagnostic. For agents, nonblank stdout is the result. For reviews
 and prose tests, stdout must be exactly one JSON object with two fields:

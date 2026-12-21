@@ -1,0 +1,129 @@
+import { spawn } from 'node:child_process'
+import { connect } from 'node:net'
+import { stripVTControlCharacters } from 'node:util'
+
+function verdict(kind, stdout) {
+  if (kind === 'agent')
+    return stdout.trim() ? ['passed', stdout.trim()] : ['failed', 'Worker returned empty output']
+  let value
+  try {
+    value = JSON.parse(stdout)
+  } catch {
+    return ['failed', 'Invalid verdict: expected JSON']
+  }
+  if (
+    typeof value?.passed !== 'boolean' ||
+    typeof value.output !== 'string' ||
+    !value.output.trim() ||
+    Object.keys(value).length !== 2
+  )
+    return [
+      'failed',
+      'Invalid verdict: expected only passed (boolean) and output (nonblank string)',
+    ]
+  return [value.passed ? 'passed' : 'failed', value.output]
+}
+
+export function execute({ path, timeoutMs }, request, complete, workspace = {}, write = () => {}) {
+  const grouped = process.platform !== 'win32'
+  const env = { ...process.env }
+  delete env.NSTACK_STEP_CWD
+  delete env.NSTACK_READ_ONLY
+  if (workspace.project) env.NSTACK_RUN_PROJECT = workspace.project
+  else delete env.NSTACK_RUN_PROJECT
+  if (workspace.stateDir) env.NSTACK_STATE_DIR = workspace.stateDir
+  if (workspace.cwd) env.NSTACK_STEP_CWD = workspace.cwd
+  if (workspace.readOnly) env.NSTACK_READ_ONLY = '1'
+  const child = spawn(path, [], { detached: grouped, shell: false, cwd: workspace.cwd, env })
+  let done = false
+  const timer = setTimeout(() => stop(`Worker timed out after ${timeoutMs} ms`), timeoutMs)
+  function finish(result) {
+    if (done) return
+    done = true
+    clearTimeout(timer)
+    if (result) complete(result)
+  }
+  function stop(reason) {
+    if (done) return
+    if (child.pid) {
+      try {
+        process.kill(grouped ? -child.pid : child.pid, 'SIGKILL')
+      } catch (error) {
+        if (error.code !== 'ESRCH') child.kill('SIGKILL')
+      }
+    }
+    finish(reason && ['failed', reason])
+  }
+  const streams = { stdout: [], stderr: [] }
+  for (const [name, chunks] of Object.entries(streams)) {
+    let size = 0
+    child[name].setEncoding('utf8').on('data', (chunk) => {
+      size += Buffer.byteLength(chunk)
+      if (size > 65536) return stop(`Worker ${name} exceeded 64 KiB`)
+      chunks.push(chunk)
+      if (name === 'stderr' || request.node.kind === 'agent') write(chunk)
+    })
+  }
+  child.on('error', (error) => finish(['failed', `Worker failed: ${error.code}`]))
+  child.on('close', (code, signal) => {
+    if (done) return
+    if (code !== 0)
+      finish([
+        'failed',
+        stripVTControlCharacters(streams.stderr.join('')).trim() ||
+          `Worker failed: ${code ?? signal}`,
+      ])
+    else finish(verdict(request.node.kind, streams.stdout.join('')))
+  })
+  child.stdin.on('error', () => {}).end(JSON.stringify(request) + '\n')
+  return () => stop()
+}
+
+function pane(socket) {
+  const channel = connect(socket)
+  let stop,
+    input = ''
+  const cancel = () => {
+    stop?.()
+    channel.destroy()
+    process.exitCode = 1
+  }
+  for (const signal of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.once(signal, cancel)
+  channel.on('error', cancel)
+  channel.on('close', () => stop?.())
+  channel.setEncoding('utf8').on('data', (chunk) => {
+    input += chunk
+    if (!input.endsWith('\n') || stop) return
+    const { route, request, workspace, env } = JSON.parse(input)
+    input = ''
+    Object.assign(process.env, env)
+    const { node, attempt } = request
+    const write = (chunk) => {
+      const output = chunk.replace(/\x1b\[[\d;]*m|[^\x1b]+|\x1b/g, (part) =>
+        part.startsWith('\x1b[')
+          ? part
+          : part.replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f-\x9f]/g, ''),
+      )
+      if (channel.writable) channel.write(JSON.stringify(output) + '\n')
+      process.stdout.write(output)
+    }
+    write(
+      `\x1b[95m${stripVTControlCharacters(node.label || node.id)}\x1b[0m  ·  ${stripVTControlCharacters(node.model)}  ·  Attempt ${attempt}\n\n`,
+    )
+    stop = execute(
+      route,
+      request,
+      ([status, output]) => {
+        if (node.kind !== 'agent' || status === 'failed') write(`\n${output}\n`)
+        const ok = status === 'passed'
+        process.exitCode = ok ? 0 : 1
+        process.stdout.write(`\n\x1b[${ok ? 32 : 31}m${status}\x1b[0m\n`, () =>
+          channel.end(JSON.stringify([status, output]) + '\n'),
+        )
+      },
+      workspace,
+      write,
+    )
+  })
+}
+if (import.meta.main) pane(process.argv[2])

@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process'
+import { execute } from './runner.mjs'
+import { createRecordings, launch } from './rex.mjs'
+import { createWorkspaces } from './workspaces.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 const kinds = new Set(['agent', 'approval', 'review', 'test', 'note'])
@@ -28,7 +30,8 @@ function dependencies(graph) {
     children.set(node.id, new Set())
   }
   for (const edge of graph.edges) {
-    if (!parents.has(edge?.source) || !parents.has(edge?.target)) throw Error('Unknown edge endpoint')
+    if (!parents.has(edge?.source) || !parents.has(edge?.target))
+      throw Error('Unknown edge endpoint')
     parents.get(edge.target).add(edge.source)
     children.get(edge.source).add(edge.target)
   }
@@ -80,65 +83,6 @@ function check(prompt, { task, inputs }) {
     : ['failed', 'Expected non-empty input from each dependency or the root task']
 }
 
-function verdict(kind, stdout) {
-  if (kind === 'agent')
-    return text(stdout) ? ['passed', stdout.trim()] : ['failed', 'Worker returned empty output']
-  let value
-  try {
-    value = JSON.parse(stdout)
-  } catch {
-    return ['failed', 'Invalid verdict: expected JSON']
-  }
-  if (typeof value?.passed !== 'boolean' || !text(value.output) || Object.keys(value).length !== 2)
-    return ['failed', 'Invalid verdict: expected only passed (boolean) and output (nonblank string)']
-  return [value.passed ? 'passed' : 'failed', value.output]
-}
-
-function execute({ path, timeoutMs }, request, complete) {
-  const grouped = process.platform !== 'win32'
-  const child = spawn(path, [], { detached: grouped, shell: false })
-  let done = false
-  const timer = setTimeout(() => stop(`Worker timed out after ${timeoutMs} ms`), timeoutMs)
-  function finish(result) {
-    if (done) return
-    done = true
-    clearTimeout(timer)
-    if (result) complete(result)
-  }
-  function stop(reason) {
-    if (done) return
-    if (child.pid) {
-      try {
-        process.kill(grouped ? -child.pid : child.pid, 'SIGKILL')
-      } catch (error) {
-        if (error.code !== 'ESRCH') child.kill('SIGKILL')
-      }
-    }
-    finish(reason && ['failed', reason])
-  }
-  const streams = { stdout: [], stderr: [] }
-  for (const [name, chunks] of Object.entries(streams)) {
-    let size = 0
-    child[name].on('data', (chunk) => {
-      size += chunk.length
-      if (size > 65536) stop(`Worker ${name} exceeded 64 KiB`)
-      else chunks.push(chunk)
-    })
-  }
-  child.on('error', (error) => finish(['failed', `Worker failed: ${error.code}`]))
-  child.on('close', (code, signal) => {
-    if (done) return
-    if (code !== 0)
-      finish([
-        'failed',
-        Buffer.concat(streams.stderr).toString().trim() || `Worker failed: ${code ?? signal}`,
-      ])
-    else finish(verdict(request.node.kind, Buffer.concat(streams.stdout).toString()))
-  })
-  child.stdin.on('error', () => {}).end(JSON.stringify(request) + '\n')
-  return () => stop()
-}
-
 function timeout(value) {
   if (!Number.isInteger(value) || value < 1 || value > 2147483647)
     throw Error('Worker timeout must be a positive integer up to 2147483647 ms')
@@ -181,7 +125,8 @@ function apply(run, { action, nodeId, output = '', attempt }, children) {
     throw Error(`Run is ${run.status}`)
   if (action === 'cancel') {
     for (const [id, step] of entries) {
-      if (['pending', 'waiting', 'running'].includes(step.status)) change(run, id, 'cancelled', output)
+      if (['pending', 'waiting', 'running'].includes(step.status))
+        change(run, id, 'cancelled', output)
     }
     change(run, null, 'cancelled', output)
     return
@@ -196,7 +141,8 @@ function apply(run, { action, nodeId, output = '', attempt }, children) {
     }
   } else if (action === 'retry' && step.status === 'failed') change(run, nodeId, 'pending', output)
   else if (['pass', 'fail'].includes(action) && step.status === 'waiting') {
-    if (attempt !== step.attempts) throw Error('Run attempt changed. Review the current evidence again.')
+    if (attempt !== step.attempts)
+      throw Error('Run attempt changed. Review the current evidence again.')
     if (!text(output)) throw Error('Provide evidence for the decision')
     change(run, nodeId, action === 'pass' ? 'passed' : 'failed', output)
   } else throw Error(`Cannot ${action} a ${step.status} step`)
@@ -204,9 +150,13 @@ function apply(run, { action, nodeId, output = '', attempt }, children) {
 
 export function createEngine(dir) {
   const workers = routes()
+  const session =
+    process.env.NSTACK_REX === '1' ? process.env.NSTACK_REX_SESSION || 'Graph Runners' : null
   const active = new Map()
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(dir, 'runs.sqlite'), { timeout: 5000 })
+  const workspaces = createWorkspaces(dir, db)
+  const recordings = createRecordings(db)
   db.exec(`CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, graphId TEXT NOT NULL, revision INTEGER NOT NULL,
     owner INTEGER, data TEXT NOT NULL
@@ -217,6 +167,13 @@ export function createEngine(dir) {
     WHERE id = ? AND revision = ?`)
 
   const current = db.prepare('SELECT revision FROM runs WHERE id = ?')
+  function cleanWorkspace(run) {
+    try {
+      workspaces.clean(run)
+    } catch (error) {
+      console.error('Cleanup skipped', run.id, error.message)
+    }
+  }
 
   function stopRun(id) {
     const state = active.get(id)
@@ -301,6 +258,7 @@ export function createEngine(dir) {
     }
     if (!running) {
       stopRun(id)
+      cleanWorkspace(run)
       return run
     }
     const state = active.get(id) ?? track(id, revision + 1)
@@ -321,10 +279,77 @@ export function createEngine(dir) {
           console.error('Cannot save workflow result', id, error)
         }
       }
-      const stop = execute(workers.get(model), request, finish)
+      let stop
+      try {
+        stop = startJob(run, request, workers.get(model), finish)
+      } catch (error) {
+        let cancelled = false
+        stop = () => {
+          cancelled = true
+        }
+        queueMicrotask(() => {
+          if (!cancelled) finish(['failed', error.message])
+        })
+      }
       state.jobs.set(key, { stop, attempt: request.attempt })
     }
     return run
+  }
+
+  function startJob(run, request, route, finish) {
+    const { id } = run
+    const workspace = {
+      ...workspaces.prepare(run, request),
+      stateDir: resolve(dir),
+      project: run.project,
+    }
+    function recorded(result, vt) {
+      try {
+        const artifact = workspaces.finish(run, request, result[0] === 'passed')
+        save(vt === undefined ? artifact : { ...artifact, vt })
+      } catch (error) {
+        result = ['failed', `Workspace: ${error.message}`]
+      }
+      finish(result)
+    }
+    const save = (update) => recordings.save(request, update)
+    let stop
+    if (session)
+      stop = launch(
+        session,
+        run.graph,
+        request,
+        route,
+        workspace,
+        () => recordings.previous(id),
+        save,
+        recorded,
+      )
+    else {
+      let vt = ''
+      stop = execute(
+        route,
+        request,
+        (result) => {
+          if (request.node.kind !== 'agent' || result[0] === 'failed') vt += `\n${result[1]}`
+          recorded(result, vt)
+        },
+        workspace,
+        (chunk) => {
+          vt += chunk
+        },
+      )
+    }
+    return () => {
+      stop()
+      if (run.project) {
+        try {
+          save(workspaces.finish(run, request, false))
+        } catch (error) {
+          console.error('Interrupted workspace', id, error.message)
+        }
+      }
+    }
   }
 
   function row(id) {
@@ -335,19 +360,43 @@ export function createEngine(dir) {
   function get(id) {
     return JSON.parse(row(id).data)
   }
+  async function cleanup() {
+    const finished = db
+      .prepare(
+        `SELECT id FROM runs WHERE owner IS NULL AND json_extract(data, '$.status') IN ('passed','failed','cancelled')`,
+      )
+      .all()
+    for (const { id } of finished) {
+      if (!db.isOpen) return
+      const run = get(id)
+      try {
+        cleanWorkspace(run)
+        if (Date.now() - Date.parse(run.updatedAt) > 86400000) await recordings.retire(id)
+      } catch (error) {
+        console.error('Cleanup skipped', id, error.message)
+      }
+    }
+  }
+  const sweep = setInterval(cleanup, 3600000)
+  sweep.unref()
   return {
-    start(graph, task) {
+    projects: () => workspaces.list(),
+    recording: (id, nodeId, attempt) => recordings.get(get(id), nodeId, attempt),
+    cleanup,
+    start(graph, task, project) {
       if (!text(task)) throw Error('Task must be non-empty text')
       graph = JSON.parse(JSON.stringify(graph))
       const { parents } = dependencies(graph)
       const run = replay({
         id: randomUUID(),
         graphId: graph.id,
+        ...(project ? { project } : {}),
         graph,
         task,
         createdAt: now(),
         events: [],
       })
+      if (project) workspaces.init(run)
       change(run, null, 'running')
       return drive(run, 0, parents)
     },
@@ -389,6 +438,7 @@ export function createEngine(dir) {
       return drive(run, revision, parents)
     },
     close() {
+      clearInterval(sweep)
       if (!db.isOpen) return
       for (const [id, state] of active) {
         stopRun(id)

@@ -12,7 +12,15 @@ import { createApp } from './server.mjs'
 const draft = {
   name: 'Release <check>',
   nodes: [
-    { id: 'check', label: '<script>hi</script>', kind: 'approval', model: '', prompt: '', x: -42, y: 1 },
+    {
+      id: 'check',
+      label: '<script>hi</script>',
+      kind: 'approval',
+      model: '',
+      prompt: '',
+      x: -42,
+      y: 1,
+    },
   ],
   edges: [],
 }
@@ -161,6 +169,7 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
     'history',
     'list',
     'patch',
+    'projects',
     'query',
     'read',
     'render',
@@ -179,6 +188,12 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
     await denied(name, { id, task: 'Review', version: 1 }, /Graph changed/)
   }
   const run = await call('graph_execute', { id, task: 'Review', version: 2 })
+  assert.deepEqual(await call('projects', {}), await api('projects'))
+  await denied('execute', { id, task: 'Review', project: '/tmp/not-a-project' }, /Unknown project/)
+  const attempt = `runs/${run.id}/steps/check/1`
+  assert.equal((await api(attempt)).available, false)
+  await api(`runs/${run.id}/steps/check/2`, undefined, 404)
+  await api(`${attempt}/focus`, { clientId: 'unknown' }, 409)
   assert.equal(run.status, 'waiting')
   assert.deepEqual(await api(`graphs/${id}/runs`), [run])
   const next = await api(`graphs/${id}/runs`, { task: 'Review again', version: 2 }, 201)

@@ -19,18 +19,29 @@ async function api(path, body) {
 }
 async function main() {
   if (!command || command === 'serve') {
-    const child = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
-      stdio: 'inherit',
-    })
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL('./server.mjs', import.meta.url))],
+      {
+        stdio: 'inherit',
+      },
+    )
     for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => child.kill(sig))
     child.on('exit', (code) => (process.exitCode = code ?? 1))
     return
   }
   if (command === 'status') return api(`runs/${encodeURIComponent(args[0])}`)
+  if (command === 'projects') return api('projects')
   if (command === 'list')
     return (await api('graphs')).map(({ id, name, version }) => ({ id, name, version }))
   if (command === 'run') {
     const selector = args.shift()
+    let project
+    if (args[0] === '--project') {
+      args.shift()
+      project = args.shift()
+      if (!project) throw Error('Provide a project name')
+    }
     const task = args.join(' ')
     const graphs = await api('graphs')
     const name =
@@ -46,9 +57,11 @@ async function main() {
     )
     if (matches.length !== 1) throw Error('Select one graph by ID. Use nstack-graphs list.')
     const { id, version } = matches[0]
-    return api(`graphs/${id}/runs`, { task, version })
+    return api(`graphs/${id}/runs`, { task, version, project })
   }
-  console.log('nstack-graphs [serve | list | run <auto|name|id> <task> | status <run-id>]')
+  console.log(
+    'nstack-graphs [serve | list | projects | run <auto|name|id> [--project NAME] <task> | status <run-id>]',
+  )
 }
 main()
   .then((data) => {

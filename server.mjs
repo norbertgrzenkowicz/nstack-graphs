@@ -5,12 +5,14 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createEngine } from './engine.mjs'
+import { focusPane } from './rex.mjs'
 import { createStore, draft, fail, identifier, revision } from './storage.mjs'
 
-const dist = join(import.meta.dirname, 'dist')
+const dist = process.env.NSTACK_DIST || join(import.meta.dirname, 'dist')
 const execution = z
   .object({
     task: z.string().trim().min(1).max(65536),
+    project: z.string().trim().min(1).max(256).optional(),
     version: revision.optional(),
   })
   .strict()
@@ -129,7 +131,9 @@ function mcp(store, runs) {
       try {
         const value = fn(args)
         return {
-          content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+          content: [
+            { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) },
+          ],
         }
       } catch (err) {
         return { isError: true, content: [{ type: 'text', text: message(err) }] }
@@ -137,6 +141,7 @@ function mcp(store, runs) {
     })
   }
   const ref = { id: identifier, version: revision.optional() }
+  tool('projects', 'List project names available for isolated runs.', {}, runs.projects)
   tool('list', 'List graph IDs, names and current versions.', {}, () =>
     store.list().map(({ id, name, version }) => ({ id, name, version })),
   )
@@ -191,17 +196,20 @@ function mcp(store, runs) {
   return server
 }
 
-export function createApp(dir = process.env.DATA_DIR || join(homedir(), '.local/share/nstack-graphs')) {
+export function createApp(
+  dir = process.env.DATA_DIR || join(homedir(), '.local/share/nstack-graphs'),
+) {
   const store = createStore(dir)
   const engine = createEngine(dir)
   const runs = {
+    projects: engine.projects,
     start(id, body) {
-      const { task, version } = execution.parse(body)
+      const { task, version, project } = execution.parse(body)
       const graph = store.read(id)
       if (graph.archived) fail(409, 'Restore this graph before running it.')
       if (version !== undefined && graph.version !== version)
         fail(409, 'Graph changed. Reload before running.')
-      return runCommand(() => engine.start(graph, task))
+      return runCommand(() => engine.start(graph, task, project))
     },
     get: (id) => runCommand(() => engine.get(identifier.parse(id))),
     action(id, body, fromWeb = false) {
@@ -226,6 +234,7 @@ export function createApp(dir = process.env.DATA_DIR || join(homedir(), '.local/
     next()
   })
   const graph = '/api/graphs/:id'
+  app.get('/api/projects', (_, res) => res.json(engine.projects()))
   app.get('/api/graphs', (_, res) => res.json(store.list()))
   app.post('/api/graphs', (req, res) => res.status(201).json(store.create(req.body)))
   app.get(graph, (req, res) => res.json(store.read(req.params.id)))
@@ -240,6 +249,29 @@ export function createApp(dir = process.env.DATA_DIR || join(homedir(), '.local/
     res.status(201).json(runs.start(req.params.id, req.body))
   })
   app.get('/api/runs/:id', (req, res) => res.json(runs.get(req.params.id)))
+  const step = '/api/runs/:id/steps/:nodeId/:attempt'
+  function recording({ id, nodeId, attempt }) {
+    const run = runs.get(id)
+    const number = z.coerce.number().int().positive().parse(attempt)
+    if (!(run.steps[identifier.parse(nodeId)]?.attempts >= number)) fail(404, 'Attempt not found')
+    return engine.recording(id, nodeId, number)
+  }
+  app.get(step, async (req, res) => res.json(await recording(req.params)))
+  app.post(`${step}/focus`, async (req, res) => {
+    if (!req.headers.origin) fail(403, 'Use the web UI to open Rex')
+    const { clientId } = z
+      .object({ clientId: z.string().min(1).max(256) })
+      .strict()
+      .parse(req.body)
+    const { pane } = await recording(req.params)
+    if (!pane) fail(409, 'Pane unavailable')
+    try {
+      await focusPane(pane, clientId)
+    } catch {
+      fail(409, 'Cannot focus that Rex client')
+    }
+    res.json({ ok: true })
+  })
   app.post('/api/runs/:id', (req, res) =>
     res.json(runs.action(req.params.id, req.body, Boolean(req.headers.origin))),
   )
