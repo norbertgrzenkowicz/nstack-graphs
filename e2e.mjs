@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
+import { installSkills } from './skill-fixture.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'graphs-ui-'))
 const home = process.env.HOME
@@ -17,6 +18,7 @@ Object.assign(process.env, {
 })
 mkdirSync(join(dir, 'Projects'))
 installHarnesses(dir)
+installSkills(dir)
 const server = createApp(join(dir, 'state')).listen(0, '127.0.0.1')
 await once(server, 'listening')
 const browser = await chromium.launch({
@@ -37,10 +39,18 @@ try {
     await page.goto(`http://127.0.0.1:${server.address().port}`)
     if (width < 500) await click('Open sidebar')
     await click('New graph')
+    assert.ok(await page.getByLabel('NORB mode').isChecked())
     await page.getByLabel('Graph name').fill(`QA ${width}`)
     await click('Create graph')
     await click('Add your first step')
     const field = (name, root = page) => root.getByRole('combobox', { name, exact: true })
+    assert.equal(await field('Skills').inputValue(), 'auto')
+    await page.getByLabel('Instructions', { exact: true }).fill('Design the screen')
+    await page.locator('.skills .skill-plan').filter({ hasText: 'Step · screen' }).waitFor()
+    await click('Pin skill')
+    await page.getByLabel('Search skills').fill('swift')
+    await click('Pin swift')
+    await field('Skills').selectOption('pinned')
     await page.getByRole('radio', { name: 'Claude Code' }).check()
     await field('Model').selectOption('opus')
     await field('Effort').selectOption('high')
@@ -66,6 +76,10 @@ try {
     await page.waitForSelector('.save:disabled')
     await page.reload()
     await page.locator('.caption[title="New step"]').click()
+    assert.equal(await field('Skills').inputValue(), 'pinned')
+    await click('Unpin swift')
+    await field('Skills').selectOption('off')
+    assert.equal(await page.locator('.skill-plan').count(), 0)
     await click('Backup 1')
     await field('Model', backup(1))
       .locator('option[value="test/chat"]')
@@ -83,6 +97,7 @@ try {
     await click('Add next step')
     await page.getByLabel('Label', { exact: true }).fill('Gate')
     await page.getByLabel('Type', { exact: true }).selectOption('approval')
+    assert.equal(await field('Skills').count(), 0)
     await click('Close inspector')
     await click('Save graph')
     await page.waitForSelector('.save:disabled')

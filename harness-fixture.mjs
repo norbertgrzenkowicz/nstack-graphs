@@ -25,6 +25,7 @@ export function installHarnesses(dir) {
       } else {
         assert.equal(model,'codex-test')
         assert.ok(args.includes('model_reasoning_effort="high"'))
+        if (process.env.NSTACK_REX === '1') assert.match(fs.readFileSync(0,'utf8'), /Private layout instructions/)
         if (process.env.NSTACK_READ_ONLY !== '1') fs.writeFileSync('partial','unfinished')
         send({type:'turn.failed',error:{message:'subscription expired'}})
         process.exitCode = 1
@@ -38,6 +39,7 @@ export function installHarnesses(dir) {
       ]})
       else {
         assert.equal(model,'test/chat#low')
+        if (process.env.NSTACK_REX === '1') assert.match(args.at(-1), /Private layout instructions/)
         assert.ok(args.includes('--standalone'))
         assert.equal(fs.existsSync('partial'),false)
         const text = process.env.NSTACK_READ_ONLY === '1'

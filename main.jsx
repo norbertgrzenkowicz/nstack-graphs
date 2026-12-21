@@ -23,6 +23,7 @@ import Canvas, { arrange, kindLabel, kinds, Title, Tool } from './Canvas'
 import Runs from './Runs'
 import Session from './Session'
 import ModelPicker, { ModelCatalog } from './ModelPicker'
+import Skills from './Skills'
 import '@fontsource-variable/inter'
 import './style.css'
 
@@ -82,7 +83,13 @@ function Inspector({ graph, selected, change, connect, select, add }) {
                   patch({
                     kind: e.target.value,
                     ...(['approval', 'note'].includes(e.target.value)
-                      ? { model: '', harness: undefined, effort: undefined, backups: undefined }
+                      ? {
+                          model: '',
+                          harness: undefined,
+                          effort: undefined,
+                          backups: undefined,
+                          skills: undefined,
+                        }
                       : {}),
                   })
                 }
@@ -94,7 +101,12 @@ function Inspector({ graph, selected, change, connect, select, add }) {
                 ))}
               </select>
             </label>
-            {!['note', 'approval'].includes(node.kind) && <ModelPicker node={node} patch={patch} />}
+            {!['note', 'approval'].includes(node.kind) && (
+              <>
+                <ModelPicker node={node} patch={patch} />
+                <Skills graph={graph} node={node} patch={patch} />
+              </>
+            )}
             <label>
               {node.kind === 'note' ? 'Notes' : 'Instructions'}
               <textarea
@@ -378,9 +390,10 @@ function App() {
   async function submit(e) {
     e.preventDefault()
     const name = e.target.elements.title.value.trim()
+    const norbMode = e.target.elements.norbMode.checked
     if (!name || busy) return
     if (modal === 'Rename') {
-      change({ name })
+      change({ name, norbMode })
       dialog(null)
       return
     }
@@ -389,6 +402,7 @@ function App() {
     try {
       const g = await request('', {
         name,
+        norbMode,
         nodes: modal === 'Duplicate' ? graph.nodes : [],
         edges: modal === 'Duplicate' ? graph.edges : [],
       })
@@ -661,7 +675,12 @@ function App() {
                         disabled={v.version === graph.version}
                         className="row"
                         onClick={() => {
-                          change({ nodes: v.nodes, edges: v.edges, name: v.name })
+                          change({
+                            nodes: v.nodes,
+                            edges: v.edges,
+                            name: v.name,
+                            norbMode: !!v.norbMode,
+                          })
                           select(null)
                           refresh(epoch + 1)
                         }}
@@ -701,6 +720,18 @@ function App() {
                 modal === 'Rename' ? graph.name : modal === 'Duplicate' ? graph.name + ' copy' : ''
               }
             />
+            <label className="norb-default">
+              <input
+                type="checkbox"
+                name="norbMode"
+                defaultChecked={modal === 'New graph' || !!graph.norbMode}
+                aria-label="NORB mode"
+              />
+              <span>
+                NORB mode
+                <small>Automatically select skills for each step unless you override it.</small>
+              </span>
+            </label>
             {error && <p>{error}</p>}
             <button disabled={busy} className="play">
               {modal === 'Rename' ? 'Rename' : 'Create graph'}

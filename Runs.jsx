@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import './runs.css'
+import { RunSkills, SkillPlan } from './Skills'
 import { kindLabel } from './Canvas'
 import { attemptRoute, HarnessIcon, names } from './ModelPicker'
 
@@ -68,7 +69,7 @@ function replay(run, count) {
   return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
-function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openStep }) {
+function Step({ node, step, plan, open, toggle, busy, act, readOnly, canRestart, openStep }) {
   const [output, setOutput] = useState('')
   const route = attemptRoute(node, step)
   return (
@@ -96,6 +97,12 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
             <details>
               <summary>Prompt</summary>
               <pre className="runs-quote">{node.prompt}</pre>
+            </details>
+          )}
+          {plan && (
+            <details>
+              <summary>Skills · {plan.items.length}</summary>
+              <SkillPlan plan={plan} />
             </details>
           )}
           {step.attempts > 0 && (
@@ -292,6 +299,7 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
             <Step
               key={`${node.id}:${run.steps[node.id].attempts}:${run.steps[node.id].status}`}
               node={node}
+              plan={run.skillPlan?.[node.id]}
               openStep={openStep}
               step={step}
               open={open}
@@ -540,6 +548,12 @@ function RunPanel({ graph, onRun, close, openStep, creating, id, setId }) {
                     : 'Starts from an isolated snapshot of this folder.'
                   : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
             </small>
+            <RunSkills
+              key={JSON.stringify([task, project])}
+              graph={graph}
+              task={task}
+              project={project}
+            />
             <button
               className="runs-primary"
               disabled={busy || missing || !task.trim() || !graph.nodes.length}

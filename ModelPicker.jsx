@@ -32,7 +32,7 @@ export function HarnessIcon({ id }) {
   return <img className={`harness-icon ${id}`} alt="" src={icons[id]} />
 }
 
-function useCatalog(path) {
+export function useCatalog(path) {
   const [result, setResult] = useState(null)
   const [retry, refresh] = useState(0)
   useEffect(() => {

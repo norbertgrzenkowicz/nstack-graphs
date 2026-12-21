@@ -10,6 +10,15 @@ export const identifier = z
   .regex(/^[A-Za-z0-9_-]{1,128}$/)
   .refine((id) => !Object.hasOwn(Object.prototype, id), 'Reserved identifier')
 const coordinate = z.number().finite().min(-1e6).max(1e6)
+const skills = z
+  .object({
+    mode: z.enum(['auto', 'pinned', 'off']),
+    pins: z
+      .array(z.string().regex(/^(?:playbook:)?[a-zA-Z0-9_-]{1,128}$/))
+      .max(8)
+      .optional(),
+  })
+  .strict()
 const selection = z
   .object({
     harness: z.enum(harnesses),
@@ -28,6 +37,7 @@ const node = z
     ...selection.shape,
     harness: selection.shape.harness.optional(),
     backups: z.array(selection).max(3).optional(),
+    skills: skills.optional(),
     prompt: z.string().max(65536),
     x: coordinate,
     y: coordinate,
@@ -45,6 +55,7 @@ const edge = z
 export const draft = z
   .object({
     archived: z.boolean().optional(),
+    norbMode: z.boolean().optional(),
     name: z.string().trim().min(1).max(256),
     nodes: z.array(node).max(1000),
     edges: z.array(edge).max(5000),
@@ -57,12 +68,17 @@ export function fail(status, message) {
   throw Object.assign(new Error(message), { status })
 }
 
-function validate(graph) {
+export function validate(graph) {
   for (const n of graph.nodes) {
     if ((n.effort || n.backups?.length) && !n.harness)
       fail(400, 'Effort and backups require a harness')
     if (n.harness && ['approval', 'note'].includes(n.kind))
       fail(400, 'This step does not use a harness')
+    if (n.skills && ['approval', 'note'].includes(n.kind))
+      fail(400, 'This step does not use skills')
+    const pins = n.skills?.pins ?? []
+    if (new Set(pins).size !== pins.length) fail(400, 'Duplicate skill pin')
+    if (n.skills?.mode === 'off' && pins.length) fail(400, 'Remove pins before turning skills off')
   }
   const nodes = new Set(graph.nodes.map((n) => n.id))
   if (nodes.size !== graph.nodes.length) fail(400, 'Duplicate node id')
@@ -124,7 +140,7 @@ export function createStore(dir) {
   }
 
   function create(body, id = randomUUID()) {
-    return publish(validate({ ...draft.parse(body), id, version: 1 }))
+    return publish(validate({ norbMode: true, ...draft.parse(body), id, version: 1 }))
   }
 
   function update(id, body) {

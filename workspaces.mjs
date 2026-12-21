@@ -131,11 +131,10 @@ export function createWorkspaces(dir, db) {
     return saved
   }
 
-  function init(run, source) {
-    if (!run.project) return
-    const root = source ? realpathSync(source) : roots.get(run.project)
-    if (!root) throw Error(`Unknown project: ${run.project}`)
-    if (read(run, 'project')) return project(run)
+  function describe(name, source) {
+    if (!name) return
+    const root = source ? realpathSync(source) : roots.get(name)
+    if (!root) throw Error(`Unknown project: ${name}`)
     let base
     try {
       if (rev(root, '--is-bare-repository') !== 'true' && rev(root, '--show-toplevel') !== root)
@@ -149,15 +148,18 @@ export function createWorkspaces(dir, db) {
     const parent = resolve(dir)
     if (parent === root || parent.startsWith(root + sep))
       throw Error('Store workspaces outside the project')
+    return { root, name, base, target, discovered: Boolean(source) }
+  }
+
+  function init(run, source, snapshot) {
+    if (!run.project) return
+    if (read(run, 'project')) return project(run)
+    snapshot ??= describe(run.project, source)
     mkdir(folder)
     const path = realpathSync(folder)
-    if (path === root || path.startsWith(root + sep))
+    if (path === snapshot.root || path.startsWith(snapshot.root + sep))
       throw Error('Store workspaces outside the project')
-    insert.run(
-      run.id,
-      'project',
-      JSON.stringify({ root, name: run.project, base, target, discovered: Boolean(source) }),
-    )
+    insert.run(run.id, 'project', JSON.stringify(snapshot))
   }
 
   function dependencies(run, node) {
@@ -253,5 +255,35 @@ export function createWorkspaces(dir, db) {
     }
   }
 
-  return { list: () => [...roots.keys()], init, prepare, finish, clean }
+  return { list: () => [...roots.keys()], describe, init, prepare, finish, clean }
+}
+
+export function projectContext({ root, base, name }) {
+  const files = git(root, ['ls-tree', '--name-only', '-z', base]).split('\0')
+  const tags = [name.split('/').at(-1)]
+  if (files.includes('Package.swift') || files.some((file) => file.endsWith('.xcodeproj')))
+    tags.push('Swift')
+  if (files.includes('tsconfig.json')) tags.push('TypeScript')
+  return tags.join(' ')
+}
+
+export function projectSkills({ root, base }) {
+  const dirs = [
+    '.agents/skills',
+    '.claude/skills',
+    '.opencode/skills',
+    '.codex/skills',
+    '.gemini/skills',
+    'skills',
+  ]
+  const files = git(root, ['ls-tree', '-r', '-l', '-z', base, '--', ...dirs]).split('\0')
+  const skills = new Map()
+  for (const file of files) {
+    const match = file.match(
+      /^100[67]\d\d blob ([a-f0-9]+)\s+(\d+)\t(?:\.[\w-]+\/)?skills\/(verify-[\w-]+)\/SKILL\.md$/,
+    )
+    if (!match || Number(match[2]) > 98304 || skills.has(match[3])) continue
+    skills.set(match[3], () => git(root, ['cat-file', 'blob', match[1]]))
+  }
+  return skills
 }

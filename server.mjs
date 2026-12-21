@@ -7,7 +7,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createEngine } from './engine.mjs'
 import { createProjects } from './projects.mjs'
 import { focusPane } from './rex.mjs'
-import { createStore, draft, fail, identifier, revision } from './storage.mjs'
+import { createStore, draft, fail, identifier, revision, validate } from './storage.mjs'
+import { listSkills } from './skills.mjs'
+import { harnesses } from './models.mjs'
 
 const dist = process.env.NSTACK_DIST || join(import.meta.dirname, 'dist')
 const execution = z
@@ -15,6 +17,14 @@ const execution = z
     task: z.string().trim().min(1).max(65536),
     project: z.string().trim().min(1).max(256).optional(),
     version: revision.optional(),
+  })
+  .strict()
+const preview = z
+  .object({
+    id: identifier.optional(),
+    draft: draft.optional(),
+    task: z.string().max(65536).optional(),
+    project: execution.shape.project,
   })
   .strict()
 const action = z
@@ -142,6 +152,24 @@ function mcp(store, runs) {
     })
   }
   const ref = { id: identifier, version: revision.optional() }
+  tool(
+    'models',
+    'List enabled harnesses, workers and aliases, or models and effort levels for one harness.',
+    { harness: z.enum(harnesses).optional() },
+    ({ harness }) => runs.models(harness),
+  )
+  tool(
+    'skills',
+    'Search synced nstack skills and NORB playbooks by ID or description. Use the IDs for node skills.pins.',
+    { query: z.string().max(256).optional() },
+    ({ query }) => listSkills(query),
+  )
+  tool(
+    'preview_skills',
+    'Preview NORB skill IDs and reasons per node. Supply either a saved graph id or an unsaved draft, plus optional task and project. Does not run workers.',
+    preview,
+    runs.preview,
+  )
   tool('projects', 'List project names available for isolated runs.', {}, runs.projects)
   tool('list', 'List graph IDs, names and current versions.', {}, () =>
     store.list().map(({ id, name, version }) => ({ id, name, version })),
@@ -169,10 +197,15 @@ function mcp(store, runs) {
     },
   )
   tool('render', 'Return an SVG snapshot.', ref, (a) => svg(store.read(a.id, a.version)))
-  tool('create', 'Create a graph.', draft, (a) => store.create(a))
+  tool(
+    'create',
+    'Create a graph. norbMode defaults to true. Steps inherit Auto or override skills with mode auto, pinned or off and optional pins.',
+    draft,
+    (a) => store.create(a),
+  )
   tool(
     'patch',
-    'Update supplied fields at current version. Arrays replace whole arrays.',
+    'Update supplied fields at current version, including norbMode and node skills. Arrays replace whole arrays.',
     draft.partial().extend({
       id: identifier,
       version: revision,
@@ -204,6 +237,21 @@ export function createApp(
   const engine = createEngine(dir)
   const projects = createProjects(dir, engine.projects)
   const runs = {
+    async models(harness) {
+      if (!harness) return engine.models.info
+      try {
+        return await engine.models.list(harness)
+      } catch (error) {
+        fail(400, error.message)
+      }
+    },
+    async preview(body) {
+      const { id, draft, task = '', project } = preview.parse(body)
+      if (Boolean(id) === Boolean(draft)) fail(400, 'Supply either id or draft')
+      const graph = id ? store.read(id) : validate({ norbMode: true, ...draft })
+      const source = await projects.source(project).catch((error) => fail(400, error.message))
+      return runCommand(() => engine.previewSkills(graph, task, project, source))
+    },
     projects: async () => (await projects.list()).items.map((item) => item.id),
     async start(id, body) {
       const { task, version, project } = execution.parse(body)
@@ -244,13 +292,13 @@ export function createApp(
   })
   const graph = '/api/graphs/:id'
   app.get('/api/models', (_, res) => res.json(engine.models.info))
-  app.get('/api/models/:harness', async (req, res) => {
-    try {
-      res.json(await engine.models.list(req.params.harness))
-    } catch (error) {
-      fail(400, error.message)
-    }
-  })
+  app.get('/api/models/:harness', async (req, res) =>
+    res.json(await runs.models(req.params.harness)),
+  )
+  app.get('/api/skills', (req, res) =>
+    res.json(listSkills(z.string().max(256).optional().parse(req.query.query))),
+  )
+  app.post('/api/skills/preview', async (req, res) => res.json(await runs.preview(req.body)))
   app.get('/api/projects', async (req, res) => {
     const scope = z.enum(['local', 'remote']).optional().parse(req.query.scope)
     res.json(req.query.details === '1' ? await projects.list(scope) : await runs.projects())

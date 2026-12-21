@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createWorkspaces } from './workspaces.mjs'
+import { createWorkspaces, projectSkills, projectContext } from './workspaces.mjs'
 
 const git = (cwd, ...args) =>
   execFileSync(
@@ -61,6 +61,21 @@ function fixture(t, edges = []) {
   }
   return { dir, root, state, run, ws, start }
 }
+
+test('project verification reads only the selected Git snapshot', (t) => {
+  const { root, ws } = fixture(t)
+  const verify = '.agents/skills/verify-ui'
+  mkdirSync(join(root, verify), { recursive: true })
+  write(root, verify + '/SKILL.md', 'check the UI')
+  write(root, 'Package.swift', '')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'verify')
+  const snapshot = ws.describe('demo')
+  assert.match(projectContext(snapshot), /Swift/)
+  write(root, verify + '/SKILL.md', 'new instructions')
+  git(root, 'commit', '-am', 'update')
+  assert.equal(projectSkills(snapshot).get('verify-ui')(), 'check the UI')
+})
 
 test('only allowlisted Git roots; scratch is opt-in and separate per run', (t) => {
   const { dir, state, ws, run, root } = fixture(t)

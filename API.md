@@ -43,7 +43,7 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | Method and path | Request | Result |
 | --- | --- | --- |
 | GET `/api/graphs` | | Array of full current graphs |
-| POST `/api/graphs` | `{name,nodes,edges}` | Graph at version 1 |
+| POST `/api/graphs` | `{name,nodes,edges,norbMode?}` | Graph at version 1 |
 | GET `/api/graphs/:id` | | Current graph |
 | PUT `/api/graphs/:id` | Full graph with current `id` and `version` | Graph with next version |
 | GET `/api/graphs/:id/history` | | Full snapshots, newest first |
@@ -51,6 +51,8 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | GET `/api/graphs/:id/runs` | | Runs, newest first |
 | GET `/api/models` | | Enabled harness IDs, configured aliases and worker names |
 | GET `/api/models/:harness` | | `{models:[{id,name,efforts,group?,default?}],warning?}` from the selected CLI |
+| GET `/api/skills` | Optional `?query=layout` | `{ready,items:[{id,description}]}`. `ready` indicates that NORB routing rules are installed. |
+| POST `/api/skills/preview` | `{id,task?,project?}` or `{draft,task?,project?}` | Skill plan by node ID. A draft uses the graph creation format. |
 | GET `/api/projects` | Optional `?details=1&scope=local` or `remote` | Current project IDs. Detailed response: `{items:[{id,name,group,git}],warnings}` |
 | POST `/api/graphs/:id/runs` | `{task,version?,project?}` | Run on the current snapshot |
 | GET `/api/runs/:id` | | Run |
@@ -95,6 +97,16 @@ For an explicit harness, set `harness` to `claude`, `codex`, `opencode` or `agy`
 
 An attempt on a backup has a one-based `backup` index in its step and events. Without `harness`, `model` remains a configured worker name or manual handoff.
 
+`norbMode` defaults to `true` on creation. Older snapshots without this field inherit Off. Omit a node's `skills` to inherit the workflow default, or set one of:
+
+```jsonl
+{"mode":"auto","pins":["better-layout"]}
+{"mode":"pinned","pins":["write-swift","playbook:feature"]}
+{"mode":"off"}
+```
+
+Use up to eight distinct catalog IDs. Auto accepts zero pins. Pinned mode requires at least one to run. Missing pins prevent execution. Notes and approvals reject skill settings. Built-in tests ignore them. Previewing a project may fetch its Git or folder snapshot. It starts no workers. The run freezes `skillPlan[nodeId]` with `mode`, `items` containing `id`, `reason`, `digest`, and an optional `warning`. Instructions stay out of API responses.
+
 Snapshots live in `graphs/<id>/<version>.json` under the data directory.
 Each save links a complete file into the next unused version. On 409, fetch
 the current graph and merge before retrying. To restore, submit old content
@@ -123,8 +135,11 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 | `list` | `{}` returns graph IDs, names and versions |
 | `read`, `render` | `{id,version?}` |
 | `query` | `{text,id?}` searches current graphs by case-insensitive substring |
-| `create` | `{name,nodes,edges}` |
-| `patch` | `{id,version,name?,nodes?,edges?,archived?}` replaces supplied fields, including entire arrays |
+| `create` | `{name,nodes,edges,norbMode?}` |
+| `patch` | `{id,version,name?,nodes?,edges?,archived?,norbMode?}` replaces supplied fields, including entire arrays |
+| `models` | `{harness?}` returns available harnesses, workers and aliases or the requested model catalog with effort levels |
+| `skills` | `{query?}` searches skill and playbook IDs and descriptions |
+| `preview_skills` | `{id,task?,project?}` or `{draft,task?,project?}` previews automatic matches and pins |
 | `history` | `{id}` |
 | `projects` | `{}` returns live project IDs and configured aliases |
 | `graph_execute`, `execute` | `{id,task,version?,project?}` starts only if the optional version matches the current graph |

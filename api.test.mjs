@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { createApp } from './server.mjs'
+import { installSkills } from './skill-fixture.mjs'
 
 const draft = {
   name: 'Release <check>',
@@ -56,7 +57,7 @@ test('only one writer wins and previous snapshots survive reopening', async (t) 
   const { api, dir, url } = await serve(t)
   const first = await api('graphs', draft, 201)
   const path = `graphs/${first.id}`
-  assert.deepEqual(first, { ...draft, id: first.id, version: 1 })
+  assert.deepEqual(first, { ...draft, norbMode: true, id: first.id, version: 1 })
   const results = await Promise.all(
     ['A', 'B'].map((name) =>
       fetch(`${url}/api/${path}`, {
@@ -168,11 +169,14 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
     'graph_execute',
     'history',
     'list',
+    'models',
     'patch',
+    'preview_skills',
     'projects',
     'query',
     'read',
     'render',
+    'skills',
   ])
   const graph = await call('create', draft)
   const id = graph.id
@@ -198,6 +202,86 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
   assert.deepEqual(await api(`graphs/${id}/runs`), [run])
   const next = await api(`graphs/${id}/runs`, { task: 'Review again', version: 2 }, 201)
   assert.equal((await call('actions', { runId: next.id, action: 'cancel' })).status, 'cancelled')
+})
+
+test('NORB mode previews drafts, honors MCP overrides and records the same plan over HTTP', async (t) => {
+  const { api, url, dir } = await serve(t)
+  const { call, denied } = await connectMcp(t, url)
+  const old = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (old) process.env.NSTACK_SKILLS_DIR = old
+    else delete process.env.NSTACK_SKILLS_DIR
+  })
+  const root = installSkills(dir)
+  assert.deepEqual(await call('models', {}), await api('models'))
+  const catalog = await call('skills', { query: 'help with layout' })
+  assert.deepEqual(catalog, {
+    ready: true,
+    items: [{ id: 'layout', description: 'Help with layout' }],
+  })
+  assert.deepEqual(catalog, await api('skills?query=help%20with%20layout'))
+  const step = {
+    ...draft.nodes[0],
+    label: 'Design',
+    kind: 'agent',
+    skills: { mode: 'auto', pins: ['swift'] },
+  }
+  const body = {
+    name: 'Design',
+    nodes: [
+      step,
+      { ...step, id: 'review', kind: 'review', skills: undefined },
+      { ...step, id: 'code', label: 'Implement', skills: undefined },
+      { ...step, id: 'manual', skills: { mode: 'pinned', pins: ['audit'] } },
+      { ...step, id: 'skip', skills: { mode: 'off' } },
+      { ...step, id: 'builtin', kind: 'test', prompt: 'nonempty', skills: undefined },
+      { ...draft.nodes[0], id: 'human' },
+    ],
+    edges: [],
+  }
+  const task = 'Redesign iOS screen'
+  const preview = await call('preview_skills', { draft: body, task })
+  assert.deepEqual(Object.keys(preview), ['check', 'review', 'code', 'manual'])
+  assert.deepEqual(
+    preview.check.items.map((i) => i.id),
+    ['swift', 'layout', 'playbook:design-ui', 'norb:precedence'],
+  )
+  assert.equal(preview.review.items[0].id, 'audit')
+  assert.equal(preview.code.items[0].id, 'swift')
+  assert.deepEqual(
+    preview.manual.items.map((i) => i.id),
+    ['audit'],
+  )
+  assert.doesNotMatch(JSON.stringify(preview), /Private/)
+  const { id, norbMode } = await call('create', body)
+  assert.equal(norbMode, true)
+  assert.deepEqual(await api('skills/preview', { id, task }), preview)
+  const run = await call('execute', { id, task })
+  assert.deepEqual(run.skillPlan, preview)
+  assert.doesNotMatch(JSON.stringify(run), /Private/)
+  const nodes = [{ ...step, skills: { mode: 'pinned', pins: ['layout'] } }]
+  await call('patch', { id, version: 1, norbMode: false, nodes })
+  assert.deepEqual(
+    (await call('preview_skills', { id, task })).check.items.map((i) => i.id),
+    ['layout'],
+  )
+  writeFileSync(join(root, 'layout/SKILL.md'), 'Changed after launch')
+  assert.notEqual(
+    (await call('preview_skills', { id, task })).check.items[0].digest,
+    preview.check.items[1].digest,
+  )
+  rmSync(join(root, 'layout/SKILL.md'))
+  await denied('execute', { id, task }, /unavailable skill layout/)
+  assert.deepEqual((await call('actions', { runId: run.id })).skillPlan, preview)
+  assert.equal((await api(`graphs/${id}/runs`)).length, 1)
+  for (const skills of [
+    { mode: 'off', pins: ['layout'] },
+    { mode: 'auto', pins: ['../bad'] },
+    { mode: 'auto', pins: ['swift', 'swift'] },
+  ]) {
+    await api('graphs', { ...draft, nodes: [{ ...step, skills }] }, 400)
+  }
+  await denied('preview_skills', { id, draft: body }, /either/)
 })
 
 test('approval permissions follow the run snapshot even if MCP changes the live node kind', async (t) => {

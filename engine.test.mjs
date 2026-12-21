@@ -7,6 +7,7 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createEngine, replay } from './engine.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
+import { installSkills } from './skill-fixture.mjs'
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
@@ -50,6 +51,48 @@ function graph(nodes, edges = []) {
     edges: edges.map(([source, target]) => ({ source, target })),
   }
 }
+
+test('frozen skill instructions survive a server restart, local edits and branch reruns', async (t) => {
+  const { dir, open } = fixture(t)
+  const old = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (old) process.env.NSTACK_SKILLS_DIR = old
+    else delete process.env.NSTACK_SKILLS_DIR
+  })
+  const root = installSkills(dir)
+  const worker = join(dir, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const {skills}=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
+require('node:assert/strict').deepEqual(skills.map(s=>s.id),['layout','playbook:design-ui','norb:precedence'])
+require('node:assert/strict').match(skills[0].body,/Private layout instructions/)
+console.log('Verified frozen selection')`,
+    { mode: 0o700 },
+  )
+  const g = graph(
+    [
+      ['gate', 'approval'],
+      ['apply', 'agent', 'screen', 'local'],
+    ],
+    [['gate', 'apply']],
+  )
+  g.norbMode = true
+  const engine = open({ local: worker })
+  const run = engine.start(g, 'test')
+  engine.close()
+  rmSync(root, { recursive: true })
+  const next = open({ local: worker })
+  const done = await settled(
+    next,
+    next.action(run.id, { action: 'pass', attempt: 1, nodeId: 'gate', output: 'approved' }),
+  )
+  assert.equal(done.steps.apply.output, 'Verified frozen selection')
+  assert.equal(
+    (await settled(next, next.action(run.id, { action: 'restart', nodeId: 'apply' }))).status,
+    'passed',
+  )
+})
 
 test('run numbers span versions and survive migration, restarts and other graphs', (t) => {
   const { dir, open } = fixture(t)

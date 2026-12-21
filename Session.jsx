@@ -2,6 +2,7 @@ import React, { memo, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
 import { attemptRoute, names } from './ModelPicker'
+import { SkillPlan } from './Skills'
 import remarkGfm from 'remark-gfm'
 import {
   ArrowDownToLine,
@@ -313,7 +314,7 @@ function Rex({ archive, path }) {
 
 const tabs = ['result', 'terminal', 'changes']
 
-function Attempt({ path, step, tab, setTab, id }) {
+function Attempt({ path, step, tab, setTab, id, plan }) {
   const archive = useArchive(path, step.status === 'running')
   const [follow, setFollow] = useState(false)
   const [query, setQuery] = useState(null)
@@ -408,6 +409,12 @@ function Attempt({ path, step, tab, setTab, id }) {
         aria-labelledby={`${id}-${tab}`}
         tabIndex={0}
       >
+        {tab === 'result' && plan && (
+          <details className="session-skills">
+            <summary>Skills · {plan.items.length}</summary>
+            <SkillPlan plan={plan} />
+          </details>
+        )}
         {tab === 'result' &&
           (step.output ? (
             <Markdown text={step.output} />
@@ -564,7 +571,15 @@ export default function Session({ run, nodeId, close, initialTab = 'result' }) {
           <X />
         </button>
       </header>
-      <Attempt key={path} path={path} step={step} tab={tab} setTab={setTab} id={id} />
+      <Attempt
+        key={path}
+        path={path}
+        step={step}
+        tab={tab}
+        setTab={setTab}
+        id={id}
+        plan={run.skillPlan?.[nodeId]}
+      />
       {!full && <div aria-hidden className="session-resize" {...drag(true)} />}
     </dialog>,
     document.body,

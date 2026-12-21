@@ -9,6 +9,7 @@ import { createRecordings } from './rex.mjs'
 import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
+import { installSkills } from './skill-fixture.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'graphs-rex-'))
 const project = join(dir, 'demo')
@@ -61,6 +62,7 @@ Object.assign(process.env, {
   NSTACK_PROJECTS: JSON.stringify({ demo: project }),
 })
 installHarnesses(dir)
+installSkills(dir)
 const app = createApp(join(dir, 'state'))
 const server = app.listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -112,6 +114,8 @@ try {
   await click('Start a run')
   await page.getByRole('combobox', { name: 'Project' }).selectOption('demo')
   await page.getByLabel('Task', { exact: true }).fill('release')
+  await page.getByText('Preview skills', { exact: true }).click()
+  await page.locator('.skill-step').first().waitFor()
   await click('Start run')
   await page.waitForSelector('.runs-block [data-status="running"]')
   await page.locator('.react-flow__node[data-id="a"]').click()
@@ -214,6 +218,7 @@ try {
     nodes: [
       {
         ...g.nodes[0],
+        skills: { mode: 'pinned', pins: ['layout'] },
         harness: 'claude',
         model: 'opus',
         effort: 'high',
@@ -235,6 +240,8 @@ try {
   await page.locator('.runs-step .runs-row').first().click()
   await page.getByText(/Backup 2 · OpenCode/).waitFor()
   await click('Open session')
+  await page.locator('.session-skills summary').click()
+  await page.locator('.session-skills .skill-plan').filter({ hasText: 'layout Pinned' }).waitFor()
   await page.getByLabel('Attempt', { exact: true }).selectOption('1')
   await page.locator('.session-panel').filter({ hasText: 'signed out' }).waitFor()
   const done = await api(`runs/${start.id}`)
@@ -252,6 +259,7 @@ try {
   assert.notEqual(failed.pane.blockId, passed.pane.blockId)
   assert.equal(failed.pane.windowId, passed.pane.windowId)
   assert.match(passed.vt, /Backup succeeded/)
+  assert.doesNotMatch(passed.vt + failed.vt, /Private layout instructions/)
   assert.deepEqual(errors, [])
   console.log(
     'Passed: parallel Rex panes, live Ghostty, combined project, retry, cancellation, archived VT and mobile layout',

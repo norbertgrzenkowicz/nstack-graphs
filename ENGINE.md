@@ -54,6 +54,14 @@ engine.close()
   While any worker runs, the run reports `running`. Otherwise `failed` takes
   precedence over `waiting`.
 
+## Skill selection
+
+At run start the engine resolves NORB rules from `norb-mode/graph-routes.json`. Auto considers the step label and prompt first. A contextual rule can require a second phrase in the task, workflow, project or step. Otherwise the task, workflow name and project supply fallback matches. Root `Package.swift`, Xcode project and `tsconfig.json` files supply language hints. A prose test can use a committed `verify-*` skill when the project has one or the step names its target.
+
+Auto selects up to three specialists plus a matching playbook and design precedence where applicable. Naming `/skill-id` in step instructions gives that installed skill priority. Pins are required and deduplicated. A missing routing table produces a warning; manual pins still work. Selection is rule-based. A harness may independently use its native skills.
+
+The run stores IDs, reasons and content digests. SQLite stores each selected document once in `skill_documents`. Each retry, branch rerun and backup uses that run's saved instructions. New runs read the current files. The combined document limit is 120 KiB per node.
+
 ## Optional local workers
 
 `NSTACK_HARNESSES` enables the bundled worker for explicit harness selections. Each attempt checks its model and effort against the CLI catalog. A failed availability check, a timeout or a provider failure (bundled worker exit 75) advances to the next backup on that node. Each launched attempt gets its own recording and, for project runs, a new worktree from the same upstream snapshots. Earlier attempts stay in the event log. A rejected or malformed verdict, cancellation or workspace failure does not advance to a backup. Retry and branch restart reset the order.
@@ -68,6 +76,7 @@ inputs as data. The graph supplies neither a command nor arguments.
 
 The worker receives one JSON line on stdin with `runId`, `task`, `node`,
 `attempt` (starts at 1) and `inputs` (direct dependency IDs to outputs).
+If selected, `skills` contains ordered `{id,body}` entries. The bundled worker includes those instructions in the prompt. Custom workers decide how to consume them.
 Managed workers start in `NSTACK_STEP_CWD`. Project runs set `NSTACK_RUN_PROJECT`.
 Reviews and tests get `NSTACK_READ_ONLY=1`; custom workers must enforce this.
 Exit 0 and keep stdout and stderr within 64 KiB each. Nonzero exits fail with

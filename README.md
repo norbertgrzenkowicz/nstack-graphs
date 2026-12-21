@@ -16,6 +16,16 @@ Graphs can contain cycles for reference maps. Execution requires at least one st
 
 Use **Append workflow** to copy another graph into the draft and connect its entry steps to the current endpoints. Select the graph name to archive it. Restore it from **Archived** in the sidebar. Archiving preserves history.
 
+## NORB mode
+
+Start with `/norb-mode create an nstack-graphs workflow for …` in a harness connected to the [MCP endpoint](API.md#mcp), or select **New graph**. New workflows use NORB mode by default. To enable it on an older graph, click its name, check **NORB mode** and save.
+
+Select an agent, review or prose test. **Auto** matches the step to the routing rules in [nstack](https://github.com/norbertgrzenkowicz/nstack) and adds any skills you pin. **Pinned only** uses your list. **Off** skips graph-supplied instructions. Notes, human approvals and built-in checks run without skills.
+
+Open **Start a run → Preview skills** to include the actual task and project. The preview uses local rules without a model call. Open a step in **Runs** or **Open session → Result → Skills** to see the recorded choices and reasons, including on backup attempts.
+
+The runner reads `~/.config/nstack/packs.json` and `managed-links.json` from an nstack sync. Update nstack and run its sync if the picker reports missing rules. For a standalone installation, set `NSTACK_SKILLS_DIR` to a trusted directory of `<id>/SKILL.md` folders including `norb-mode/graph-routes.json`. Only selected instructions go to workers.
+
 ## CLI
 
 ```sh

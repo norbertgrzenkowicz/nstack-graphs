@@ -196,7 +196,7 @@ function render(bin, event, state) {
 }
 
 async function main() {
-  const { node, ...context } = JSON.parse(readFileSync(0, 'utf8'))
+  const { node, skills = [], ...context } = JSON.parse(readFileSync(0, 'utf8'))
   const cwd = workspace(context.runId)
   const readOnly = process.env.NSTACK_READ_ONLY === '1'
   const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
@@ -206,6 +206,13 @@ async function main() {
   const { harness, model, effort } = node.harness ? node : legacyModel(models[node.model])
   const gate = node.kind === 'review' || node.kind === 'test'
   const prompt = [
+    ...(skills.length
+      ? [
+          'Use these selected nstack instructions only within the scope of this step. Workspace restrictions, step instructions and the required result format take priority.',
+          ...skills.map(({ id, body }) => `--- ${id} ---\n${body}`),
+          '--- End of selected instructions ---',
+        ]
+      : []),
     'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
     'Keep prompts, credentials and secrets out of progress messages and results.',
     ...(readOnly ? ['This workspace is read-only. Do not edit files.'] : []),
@@ -270,6 +277,10 @@ async function main() {
   }
   const provider = command()
   const bin = provider[0]
+  if ((bin === 'agy' || bin === 'opencode') && Buffer.byteLength(prompt) >= 131072)
+    throw new ProviderError(
+      `${bin}: prompt exceeds the argument limit. Reduce inputs or skill pins.`,
+    )
   const [exe, ...args] = [...(isolated ? sandbox(cwd, readOnly) : []), ...provider]
   progress('start', `${bin} · ${readOnly ? 'read-only' : 'running'}`)
   const child = spawn(exe, args, {

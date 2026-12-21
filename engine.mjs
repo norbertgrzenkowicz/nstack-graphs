@@ -2,6 +2,7 @@ import { execute } from './runner.mjs'
 import { createRecordings, launch } from './rex.mjs'
 import { createWorkspaces } from './workspaces.mjs'
 import { createModels, modelWorker } from './models.mjs'
+import { builtinTest, createSkills } from './skills.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -163,6 +164,7 @@ export function createEngine(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(dir, 'runs.sqlite'), { timeout: 5000 })
   const workspaces = createWorkspaces(dir, db)
+  const skills = createSkills(db)
   const recordings = createRecordings(db)
   db.exec(`CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, graphId TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -237,8 +239,7 @@ export function createEngine(dir) {
         if (run.steps[id].status !== 'pending') continue
         const ids = [...parents.get(id)]
         if (!ids.every((key) => run.steps[key].status === 'passed')) continue
-        const builtin =
-          kind === 'test' && (!prompt || prompt === 'nonempty' || prompt.startsWith('contains:'))
+        const builtin = builtinTest(node)
         const route = node.harness ? bundled : workers.get(model)
         const routed = !builtin && ['agent', 'test', 'review'].includes(kind) && route
         if (routed && running >= 8) continue
@@ -321,6 +322,8 @@ export function createEngine(dir) {
   }
 
   function prepareJob(run, request, route, finish) {
+    const plan = run.skillPlan?.[request.node.id]
+    if (plan?.items.length) request.skills = skills.instructions(plan)
     if (!request.node.harness) return startJob(run, request, route, finish)
     let cancelled = false,
       stop
@@ -428,6 +431,8 @@ export function createEngine(dir) {
   sweep.unref()
   return {
     models,
+    previewSkills: (graph, task, project, source) =>
+      skills.plan(graph, task, workspaces.describe(project, source)),
     projects: () => workspaces.list(),
     recording: (id, nodeId, attempt) => recordings.get(get(id), nodeId, attempt),
     cleanup,
@@ -444,7 +449,10 @@ export function createEngine(dir) {
         createdAt: now(),
         events: [],
       })
-      if (project) workspaces.init(run, source)
+      const snapshot = workspaces.describe(project, source)
+      const plan = skills.plan(graph, task, snapshot, true)
+      if (Object.keys(plan).length) run.skillPlan = plan
+      if (project) workspaces.init(run, source, snapshot)
       change(run, null, 'running')
       return drive(run, 0, parents)
     },

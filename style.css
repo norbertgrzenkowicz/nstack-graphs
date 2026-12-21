@@ -412,6 +412,105 @@ form input {
 .error {
   color: #ffa5a1;
 }
+.norb-default {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.norb-default input {
+  accent-color: var(--accent);
+  width: 17px;
+  height: 17px;
+  flex: none;
+  margin: 0;
+}
+.norb-default small,
+.skills small {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.norb-default small {
+  display: block;
+  margin-top: 5px;
+}
+.skills,
+.skill-search,
+.skill-plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.skills {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.skills .model-warning {
+  color: #e8be7b;
+}
+.skills .skill-add {
+  justify-self: start;
+  color: var(--accent);
+  padding-inline: 5px;
+  font-size: 13px;
+}
+.skill-pin {
+  justify-content: start;
+  color: #d7ceff;
+  background: #302a44;
+  text-align: left;
+}
+.skill-pin svg:last-child {
+  margin-left: auto;
+}
+.skill-options {
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.skill-options button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  justify-content: stretch;
+}
+.skill-options small {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.skill-step {
+  margin-top: 12px;
+  font-size: 13px;
+}
+.skill-plan {
+  margin-top: 5px;
+  gap: 5px;
+  color: #aeaeba;
+  font:
+    400 12px/1.5 'Inter Variable',
+    system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.skill-plan div span {
+  color: #cec3ff;
+  margin-right: 4px;
+}
+.session-skills {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.session-skills summary {
+  color: var(--muted);
+  cursor: pointer;
+}
 .fields .harness {
   min-width: 0;
   padding: 0;
