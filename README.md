@@ -6,13 +6,13 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 
 ## First workflow
 
-1. Select **Engineering**, **Design** or **Bug fix**.
+1. Select **Ship a change**, **UI craft pass**, **App release**, **Growth creative** or **One experiment**.
 2. Select a step. Choose **Harness**, **Model** and **Effort**, or use **Manual**. Connect the bottom of one step to the top of another, or choose **Next step**. Save with Ctrl/Cmd+S.
 3. Choose **Start a run**. Select a project if configured, enter the task and start. Open **Runs** to browse history. Each run keeps its graph version and project base commit.
 4. Open a waiting step and enter evidence. Passing all incoming steps unlocks the next one. Use **Retry** for a failed step or **Rerun branch** to replace upstream evidence and repeat dependent work.
 5. Use **Replay** to inspect past results. **Version history** restores an earlier graph as a draft. Save to publish the next version locally.
 
-Graphs can contain cycles for reference maps. Execution requires at least one step and no cycles. The Activation map illustrates a reference graph.
+Graphs can contain cycles for reference maps. Execution requires at least one step and no cycles.
 
 Use **Append workflow** to copy another graph into the draft and connect its entry steps to the current endpoints. Select the graph name to archive it. Restore it from **Archived** in the sidebar. Archiving preserves history.
 
@@ -31,13 +31,13 @@ The runner reads `~/.config/nstack/packs.json` and `managed-links.json` from an 
 ```sh
 ./cli.mjs list
 ./cli.mjs projects
-./cli.mjs run Engineering --project app 'Add keyboard shortcuts'
-./cli.mjs run Engineering 'Add keyboard shortcuts'
+./cli.mjs run 'Ship a change' --project app 'Add keyboard shortcuts'
+./cli.mjs run 'UI craft pass' --project app 'Tighten the paywall layout'
 ./cli.mjs run auto 'Fix a crash on launch'
 ./cli.mjs status RUN_ID
 ```
 
-`auto` chooses Bug fix for bug, regression, crash or fix. It chooses Design for design, prototype, layout or mockup. Other tasks use Engineering. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
+`auto` chooses Ship a change for bug, regression, crash, fix or general work, App release for TestFlight, store, release or deploy tasks, Growth creative for hooks, ads, carousels, copy, ASO or paywall tasks, One experiment for experiment, benchmark, eval, hillclimb or training tasks, and UI craft pass for design, prototype, layout, mockup, screen, visual or redesign tasks. Pass the exact graph name or ID to override. Set `NSTACK_GRAPHS_URL` for another host.
 
 ## Inspect a run
 
@@ -56,7 +56,7 @@ export NSTACK_MAC_HOST=build-mac
 
 Set the second variable to an SSH host with noninteractive access. No project list is required. The picker reads `~/Projects` and `~/projects` on each enabled machine when **Start a run** opens, whenever the page regains focus and every 30 seconds while visible. Linux and MacBook load independently. A missing selection blocks submission until it returns or you choose another project.
 
-The CLI and MCP `projects` command also refresh on each call. Use the returned ID, for example `./cli.mjs run Engineering --project 'MacBook:~/Projects/app' 'Check layout'`. Discovery requires Python 3 on the selected machines and `rsync` for non-Git folders. See [Git workspaces](WORKSPACES.md) for what gets copied.
+The CLI and MCP `projects` command also refresh on each call. Use the returned ID, for example `./cli.mjs run 'UI craft pass' --project 'MacBook:~/Projects/app' 'Check layout'`. Discovery requires Python 3 on the selected machines and `rsync` for non-Git folders. See [Git workspaces](WORKSPACES.md) for what gets copied.
 
 ## Model handoff
 

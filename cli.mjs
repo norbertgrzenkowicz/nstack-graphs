@@ -47,10 +47,16 @@ async function main() {
     const name =
       selector === 'auto'
         ? /\b(bug|regression|crash|fix)\b/i.test(task)
-          ? 'Bug fix'
-          : /\b(design|prototype|layout|mockup)\b/i.test(task)
-            ? 'Design'
-            : 'Engineering'
+          ? 'Ship a change'
+          : /\b(testflight|app store|appstore|release|deploy)\b/i.test(task)
+            ? 'App release'
+            : /\b(hook|hooks|carousel|ads?|marketing|growth|copy|creative|aso|paywall)\b/i.test(task)
+              ? 'Growth creative'
+              : /\b(experiment|benchmark|eval|hillclimb|ablation|training|sim)\b/i.test(task)
+                ? 'One experiment'
+                : /\b(design|prototype|layout|mockup|redesign|screen|visual)\b/i.test(task)
+                  ? 'UI craft pass'
+                  : 'Ship a change'
         : selector
     const matches = graphs.filter(
       (g) => !g.archived && (g.id === name || g.name.toLowerCase() === name?.toLowerCase()),
