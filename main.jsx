@@ -19,7 +19,7 @@ import {
   Layers2,
   Undo2,
 } from 'lucide-react'
-import Canvas, { arrange, kinds, Title, Tool } from './Canvas'
+import Canvas, { arrange, kindLabel, kinds, Title, Tool } from './Canvas'
 import Runs from './Runs'
 import Session from './Session'
 import ModelPicker, { ModelCatalog } from './ModelPicker'
@@ -88,7 +88,9 @@ function Inspector({ graph, selected, change, connect, select, add }) {
                 }
               >
                 {Object.keys(kinds).map((k) => (
-                  <option key={k}>{k}</option>
+                  <option key={k} value={k}>
+                    {kindLabel(k)}
+                  </option>
                 ))}
               </select>
             </label>

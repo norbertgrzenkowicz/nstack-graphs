@@ -33,6 +33,7 @@ export const kinds = {
   approval: ShieldCheck,
   note: FileText,
 }
+export const kindLabel = (kind) => (kind === 'approval' ? 'Human approval' : kind)
 export function Title({ node, step }) {
   const Icon = kinds[node.kind]
   const route = useSelection(attemptRoute(node, step ?? {}))
@@ -50,7 +51,7 @@ export function Title({ node, step }) {
               ? [node.model.split('/').at(-1) || 'Choose model', node.effort]
                   .filter(Boolean)
                   .join(' · ')
-              : [node.kind, node.model].filter(Boolean).join(' · '))}
+              : [kindLabel(node.kind), node.model].filter(Boolean).join(' · '))}
         </small>
       </span>
     </>

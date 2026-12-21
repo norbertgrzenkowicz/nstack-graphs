@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import './runs.css'
+import { kindLabel } from './Canvas'
 import { attemptRoute, HarnessIcon, names } from './ModelPicker'
 
 async function request(path, options) {
@@ -83,7 +84,7 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
             {route.harness && <HarnessIcon id={route.harness} />}
             {[
               step.backup && `Backup ${step.backup}`,
-              names[route.harness] || node.kind,
+              names[route.harness] || kindLabel(node.kind),
               route.model,
               route.effort,
               step.attempts > 0 && `Attempt ${step.attempts}`,
@@ -94,7 +95,7 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
           {node.prompt && (
             <details>
               <summary>Prompt</summary>
-              <pre>{node.prompt}</pre>
+              <pre className="runs-quote">{node.prompt}</pre>
             </details>
           )}
           {step.attempts > 0 && (
@@ -173,6 +174,7 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
 }
 
 function RunDetail({ run, back, busy, act, onRun, openStep }) {
+  const [showTask, setShowTask] = useState(false)
   const [cursor, setCursor] = useState(null)
   const [expanded, setExpanded] = useState()
   const viewing = cursor !== null
@@ -186,6 +188,8 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
     ? event?.nodeId
     : nodes.find((node) => ['waiting', 'failed'].includes(frame.steps[node.id]?.status))?.id
   const terminal = ['passed', 'cancelled'].includes(run.status)
+  const created = timestamp(run.createdAt || run.events[0]?.at)
+  const replayLabel = viewing ? 'Exit replay' : 'Replay'
   function seek(value) {
     setExpanded(undefined)
     setCursor(value)
@@ -200,29 +204,56 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
           </button>
           <Status status={run.status} />
         </div>
-        <div className="runs-task">{run.task}</div>
-        <small>
-          {run.project && `${run.project} · `}v{run.graph.version} ·{' '}
-          {timestamp(run.createdAt || run.events[0]?.at)}
-        </small>
-        <div className="runs-line">
-          <button disabled={busy || !run.events.length} onClick={() => seek(viewing ? null : 1)}>
+        <div className="runs-summary">
+          <button
+            className="runs-quiet runs-task"
+            title={[run.project, run.task].filter(Boolean).join('\n')}
+            aria-expanded={showTask}
+            onClick={() => setShowTask(!showTask)}
+          >
+            {showTask ? <ChevronDown /> : <ChevronRight />}
+            <span>{run.task}</span>
+            <small>
+              v{run.graph.version} · {created}
+            </small>
+          </button>
+          <button
+            title={replayLabel}
+            aria-label={replayLabel}
+            disabled={busy || !run.events.length}
+            onClick={() => seek(viewing ? null : 1)}
+          >
             <History />
-            {viewing ? 'Exit replay' : 'Replay'}
           </button>
           {!viewing && ['cancelled', 'running'].includes(run.status) && (
-            <button disabled={busy} onClick={() => act({ action: 'resume' })}>
+            <button
+              title="Resume"
+              aria-label="Resume"
+              disabled={busy}
+              onClick={() => act({ action: 'resume' })}
+            >
               <Play />
-              Resume
             </button>
           )}
           {!viewing && !terminal && (
-            <button disabled={busy} onClick={() => act({ action: 'cancel' })}>
+            <button
+              title="Cancel"
+              aria-label="Cancel"
+              disabled={busy}
+              onClick={() => act({ action: 'cancel' })}
+            >
               <Square />
-              Cancel
             </button>
           )}
         </div>
+        {showTask && (
+          <div>
+            <small>
+              {[run.project, `v${run.graph.version}`, created].filter(Boolean).join(' · ')}
+            </small>
+            <pre className="runs-quote">{run.task}</pre>
+          </div>
+        )}
         {viewing && (
           <div className="runs-replay">
             <div className="runs-line">
