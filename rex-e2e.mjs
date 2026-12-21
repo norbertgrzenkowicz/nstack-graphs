@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { createRecordings } from './rex.mjs'
 import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
+import { installHarnesses } from './harness-fixture.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'graphs-rex-'))
 const project = join(dir, 'demo')
@@ -59,6 +60,7 @@ Object.assign(process.env, {
   NSTACK_GRAPH_WORKERS: JSON.stringify({ local: { path: worker, timeoutMs: 20000 } }),
   NSTACK_PROJECTS: JSON.stringify({ demo: project }),
 })
+installHarnesses(dir)
 const app = createApp(join(dir, 'state'))
 const server = app.listen(0, '127.0.0.1')
 await once(server, 'listening')
@@ -207,6 +209,49 @@ try {
   await page.getByLabel('Filter terminal lines').fill('reading')
   assert.equal(await page.locator('.session-logs').innerText(), 'Reading project')
   assert.equal(await page.locator('.session').evaluate((el) => el.offsetWidth), 390)
+  const fallback = await api('graphs', {
+    name: 'Fallback test',
+    nodes: [
+      {
+        ...g.nodes[0],
+        harness: 'claude',
+        model: 'opus',
+        effort: 'high',
+        backups: [
+          { harness: 'codex', model: 'codex-test', effort: 'high' },
+          { harness: 'opencode', model: 'test/chat', effort: 'low' },
+        ],
+      },
+    ],
+    edges: [],
+  })
+  const start = await api(`graphs/${fallback.id}/runs`, { task: 'fallback', project: 'demo' })
+  await page.setViewportSize({ width: 1340, height: 830 })
+  await page.reload()
+  await page.getByText('Fallback test', { exact: true }).first().click()
+  await click('Runs')
+  await page.locator('.runs-list .runs-row').first().click()
+  await page.waitForSelector('.runs-block [data-status="passed"]')
+  await page.locator('.runs-step .runs-row').first().click()
+  await page.getByText(/Backup 2 · OpenCode/).waitFor()
+  await click('Open session')
+  await page.getByLabel('Attempt', { exact: true }).selectOption('1')
+  await page.locator('.session-panel').filter({ hasText: 'signed out' }).waitFor()
+  const done = await api(`runs/${start.id}`)
+  assert.equal(done.steps.a.output, 'Backup succeeded', JSON.stringify(done.events))
+  assert.equal(done.steps.a.backup, 2)
+  assert.equal(done.steps.a.attempts, 3)
+  assert.match(done.events.find((e) => e.status === 'failed').output, /signed out/)
+  assert.match(
+    done.events.find((e) => e.status === 'failed' && e.backup === 1).output,
+    /subscription/,
+  )
+  const failed = await api(`runs/${start.id}/steps/a/2`)
+  const passed = await api(`runs/${start.id}/steps/a/3`)
+  assert.match(failed.diff, /unfinished/)
+  assert.notEqual(failed.pane.blockId, passed.pane.blockId)
+  assert.equal(failed.pane.windowId, passed.pane.windowId)
+  assert.match(passed.vt, /Backup succeeded/)
   assert.deepEqual(errors, [])
   console.log(
     'Passed: parallel Rex panes, live Ghostty, combined project, retry, cancellation, archived VT and mobile layout',

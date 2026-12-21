@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
+import { installHarnesses } from './harness-fixture.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'graphs-ui-'))
 const home = process.env.HOME
@@ -15,6 +16,7 @@ Object.assign(process.env, {
   NSTACK_MAC_HOST: '',
 })
 mkdirSync(join(dir, 'Projects'))
+installHarnesses(dir)
 const server = createApp(join(dir, 'state')).listen(0, '127.0.0.1')
 await once(server, 'listening')
 const browser = await chromium.launch({
@@ -38,6 +40,43 @@ try {
     await page.getByLabel('Graph name').fill(`QA ${width}`)
     await click('Create graph')
     await click('Add your first step')
+    const field = (name, root = page) => root.getByRole('combobox', { name, exact: true })
+    await page.getByRole('radio', { name: 'Claude Code' }).check()
+    await field('Model').selectOption('opus')
+    await field('Effort').selectOption('high')
+    await page.getByText('Claude Code is signed out on the runner.').waitFor()
+    assert.equal(
+      await page
+        .locator('.harness-icon')
+        .evaluateAll(
+          (images) => images.filter((i) => i.closest('.harness') && i.naturalWidth > 0).length,
+        ),
+      4,
+    )
+    await click('Add backup')
+    const backup = (n) => page.getByRole('region', { name: `Backup ${n}` })
+    await field('Model', backup(1)).selectOption('codex-test')
+    await field('Effort', backup(1)).selectOption('high')
+    await click('Add backup')
+    await field('Model', backup(2)).selectOption('test/chat')
+    await field('Effort', backup(2)).selectOption('low')
+    await click('Move backup 2 up')
+    await page.locator('.backup').first().getByRole('radio', { name: 'OpenCode' }).waitFor()
+    await click('Save graph')
+    await page.waitForSelector('.save:disabled')
+    await page.reload()
+    await page.locator('.caption[title="New step"]').click()
+    await click('Backup 1')
+    await field('Model', backup(1))
+      .locator('option[value="test/chat"]')
+      .waitFor({ state: 'attached' })
+    assert.equal(await field('Effort', backup(1)).inputValue(), 'low')
+    assert.equal(await field('Model', backup(1)).locator('optgroup option').count(), 1)
+    await click('Remove backup 2')
+    await backup(1).getByRole('radio', { name: 'Antigravity' }).check()
+    await field('Model', backup(1)).selectOption('gemini')
+    assert.equal(await field('Effort', backup(1)).inputValue(), 'low')
+    await click('Remove backup 1')
     await page.getByLabel('Label', { exact: true }).fill('Evidence')
     await page.getByLabel('Type', { exact: true }).selectOption('note')
     await page.getByLabel('Notes').fill('verified')

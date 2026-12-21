@@ -88,6 +88,7 @@
   background: var(--accent);
 }
 .session select {
+  max-width: 55%;
   color: #d3d3da;
   font-size: 12px;
   min-height: 32px;

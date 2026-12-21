@@ -13,7 +13,14 @@ const verdict = '{"passed":false,"output":"one regression"}'
 function fixture(t, model, script) {
   const dir = mkdtempSync(join(tmpdir(), 'worker test '))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const bin = model === 'codex' ? model : model.startsWith('agy/') ? 'agy' : 'opencode'
+  const bin =
+    typeof model === 'object'
+      ? model.harness
+      : model === 'codex'
+        ? model
+        : model.startsWith('agy/')
+          ? 'agy'
+          : 'opencode'
   writeFileSync(
     join(dir, bin),
     `#!${process.execPath}
@@ -32,7 +39,13 @@ function fixture(t, model, script) {
     NSTACK_MODELS: JSON.stringify({ local: model }),
   }
   const input = JSON.stringify({
-    node: { kind: 'test', label: 'check', prompt: 'private task', model: 'local' },
+    node: {
+      kind: 'test',
+      label: 'check',
+      prompt: 'private task',
+      model: 'local',
+      ...(typeof model === 'object' ? model : {}),
+    },
   })
   const run = (extra = {}) =>
     spawnSync(process.execPath, [worker], {
@@ -83,6 +96,23 @@ test('OpenCode progress reaches stderr before provider completion, without priva
   assert.equal(out, verdict + '\n')
 })
 
+test('Claude Code gets its model, effort and prompt without passing tool activity as a verdict', (t) => {
+  const { run } = fixture(
+    t,
+    { harness: 'claude', model: 'sonnet', effort: 'xhigh' },
+    `
+    assert.equal(args[args.indexOf('--model')+1],'sonnet')
+    assert.equal(args[args.indexOf('--effort')+1],'xhigh')
+    assert.ok(!args.includes('acceptEdits'))
+    assert.match(fs.readFileSync(0,'utf8'), /private task/)
+    send({type:'assistant',message:{content:[{type:'text',text:'Checking'}]}})
+    send({type:'result',subtype:'success',result:verdict})
+  `,
+  )
+  const result = run()
+  assert.equal(result.stdout, verdict + '\n', result.stderr)
+})
+
 test('Codex uses stdin and emits only the final message', (t) => {
   const { run } = fixture(
     t,
@@ -123,7 +153,7 @@ test('malformed streams and provider failures cannot pass a gate', (t) => {
   for (const fail of ['console.log("private")', 'process.exit(2)', 'send({type:"error"})']) {
     const { run } = fixture(t, 'local', `send({type:'text',part:{text:verdict}}); ${fail}`)
     const result = run()
-    assert.equal(result.status, 1)
+    assert.equal(result.status, 75)
     assert.equal(result.stdout, '')
     assert.doesNotMatch(result.stderr, /private/)
   }

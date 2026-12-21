@@ -24,6 +24,7 @@ import {
   Redo2,
 } from 'lucide-react'
 import dagre from '@dagrejs/dagre'
+import { attemptRoute, HarnessIcon, useSelection } from './ModelPicker'
 
 export const kinds = {
   agent: SquareTerminal,
@@ -32,8 +33,9 @@ export const kinds = {
   approval: ShieldCheck,
   note: FileText,
 }
-export function Title({ node, status }) {
+export function Title({ node, step }) {
   const Icon = kinds[node.kind]
+  const route = useSelection(attemptRoute(node, step ?? {}))
   return (
     <>
       <span className={'glyph ' + node.kind}>
@@ -41,14 +43,22 @@ export function Title({ node, status }) {
       </span>
       <span className="caption" title={node.label}>
         {node.label || 'Untitled step'}
-        <small>{status || [node.kind, node.model].filter(Boolean).join(' · ')}</small>
+        <small title={[route.harness, route.model, route.effort].filter(Boolean).join(' · ')}>
+          {route.harness && <HarnessIcon id={route.harness} />}
+          {step?.status ||
+            (node.harness
+              ? [node.model.split('/').at(-1) || 'Choose model', node.effort]
+                  .filter(Boolean)
+                  .join(' · ')
+              : [node.kind, node.model].filter(Boolean).join(' · '))}
+        </small>
       </span>
     </>
   )
 }
 function Step({ data }) {
   return (
-    <div className={'step ' + (data.status || '')}>
+    <div className={'step ' + (data.step?.status || '')}>
       <Handle type="target" position={Position.Top} />
       <Title {...data} />
       <Handle type="source" position={Position.Bottom} />
@@ -69,7 +79,11 @@ export function arrange(graph) {
     layout.setEdge(e.source, e.target, e.label ? { width: 160, height: 26 } : {}),
   )
   dagre.layout(layout)
-  return graph.nodes.map((n) => ({ ...n, x: layout.node(n.id).x - 119, y: layout.node(n.id).y - 38 }))
+  return graph.nodes.map((n) => ({
+    ...n,
+    x: layout.node(n.id).x - 119,
+    y: layout.node(n.id).y - 38,
+  }))
 }
 export function Tool({ icon: Icon, title, ...props }) {
   return (
@@ -113,7 +127,7 @@ export default function Canvas({ graph, run, select, selected, change, connect, 
           id: node.id,
           type: 'step',
           position: { x: node.x, y: node.y },
-          data: { node, status: run?.steps[node.id]?.status },
+          data: { node, step: run?.steps[node.id] },
           selected: selected === node.id,
         })),
       ),
@@ -163,7 +177,11 @@ export default function Canvas({ graph, run, select, selected, change, connect, 
       >
         <Background gap={22} size={1} color="#343438" />
       </ReactFlow>
-      <Tools layout={change ? () => change({ nodes: arrange(graph) }) : null} undo={undo} redo={redo} />
+      <Tools
+        layout={change ? () => change({ nodes: arrange(graph) }) : null}
+        undo={undo}
+        redo={redo}
+      />
     </div>
   )
 }

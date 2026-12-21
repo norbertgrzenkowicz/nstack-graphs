@@ -165,7 +165,7 @@ export function launch(session, run, request, route, workspace, previous, save, 
         else if (
           Array.isArray(message) &&
           message.length === 2 &&
-          ['passed', 'failed'].includes(message[0]) &&
+          ['passed', 'failed', 'unavailable'].includes(message[0]) &&
           typeof message[1] === 'string'
         )
           result = message

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createEngine, replay } from './engine.mjs'
+import { installHarnesses } from './harness-fixture.mjs'
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
@@ -359,6 +360,54 @@ console.log(node.prompt)
     assert.equal(run.steps[`bad${i}`].status, 'failed')
     assert.match(run.steps[`bad${i}`].output, /Invalid verdict/)
   })
+})
+
+test('fallback preserves negative verdicts, restarts from primary and stops at the last backup', async (t) => {
+  const { dir, open } = fixture(t)
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['PATH', 'NSTACK_HARNESSES', 'NSTACK_WORKSPACE_ROOT']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  installHarnesses(dir)
+  process.env.NSTACK_WORKSPACE_ROOT = join(dir, 'scratch')
+  const engine = open()
+  const g = graph([['a', 'review', 'Verify the change']])
+  const signedOut = { harness: 'claude', model: 'opus', effort: 'high' }
+  const review = { harness: 'opencode', model: 'test/chat', effort: 'low' }
+  const last = { harness: 'agy', model: 'gemini', effort: 'high' }
+  Object.assign(g.nodes[0], signedOut, { backups: [review, last] })
+  const result = await settled(engine, engine.start(g, 'test'))
+  assert.equal(result.steps.a.output, 'Review rejected')
+  assert.equal(result.steps.a.status, 'failed')
+  assert.equal(result.steps.a.attempts, 2)
+  assert.equal(result.steps.a.backup, 1)
+  assert.deepEqual(replay(result), result)
+  const retry = await settled(engine, engine.action(result.id, { action: 'retry', nodeId: 'a' }))
+  assert.equal(retry.steps.a.attempts, 4)
+  assert.match(
+    retry.events.find((e) => e.attempts === 3 && e.status === 'failed').output,
+    /signed out/,
+  )
+  Object.assign(g.nodes[0], { kind: 'agent', backups: [{ ...review, effort: 'high' }, last] })
+  const success = await settled(engine, engine.start(g, 'test'))
+  assert.equal(success.steps.a.output, 'Final backup')
+  assert.equal(success.steps.a.backup, 2)
+  assert.match(
+    success.events.find((e) => e.status === 'failed' && e.backup === 1).output,
+    /Unsupported effort/,
+  )
+  g.nodes[0].backups.pop()
+  const exhausted = await settled(engine, engine.start(g, 'test'))
+  assert.equal(exhausted.status, 'failed')
+  assert.equal(exhausted.steps.a.attempts, 2)
+  const cancelled = engine.start(g, 'test')
+  engine.action(cancelled.id, { action: 'cancel' })
+  await delay(20)
+  assert.equal(engine.get(cancelled.id).status, 'cancelled')
+  assert.equal(engine.get(cancelled.id).steps.a.attempts, 1)
 })
 
 test('timeouts, live cancellation, restart during execution and recovery after close', async (t) => {

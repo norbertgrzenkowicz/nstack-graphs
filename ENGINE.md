@@ -56,6 +56,8 @@ engine.close()
 
 ## Optional local workers
 
+`NSTACK_HARNESSES` enables the bundled worker for explicit harness selections. Each attempt checks its model and effort against the CLI catalog. A failed availability check, a timeout or a provider failure (bundled worker exit 75) advances to the next backup on that node. Each launched attempt gets its own recording and, for project runs, a new worktree from the same upstream snapshots. Earlier attempts stay in the event log. A rejected or malformed verdict, cancellation or workspace failure does not advance to a backup. Retry and branch restart reset the order.
+
 Set `NSTACK_GRAPH_WORKERS='{"local":"/absolute/path/to/trusted-worker"}'`
 before creating the engine. Each exact model name maps to one trusted executable.
 Direct workers inherit the server environment. Rex workers inherit the pane

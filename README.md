@@ -7,7 +7,7 @@ Use Node 26 and `npm ci`. Run `npm run build`, then `npm start`. Open http://127
 ## First workflow
 
 1. Select **Engineering**, **Design** or **Bug fix**.
-2. Select a step to edit instructions, model and type. Connect the bottom of one step to the top of another, or choose **Next step**. Save with Ctrl/Cmd+S.
+2. Select a step. Choose **Harness**, **Model** and **Effort**, or use **Manual**. Connect the bottom of one step to the top of another, or choose **Next step**. Save with Ctrl/Cmd+S.
 3. Choose **Start a run**. Select a project if configured, enter the task and start. Open **Runs** to browse history. Each run keeps its graph version and project base commit.
 4. Open a waiting step and enter evidence. Passing all incoming steps unlocks the next one. Use **Retry** for a failed step or **Rerun branch** to replace upstream evidence and repeat dependent work.
 5. Use **Replay** to inspect past results. **Version history** restores an earlier graph as a draft. Save to publish the next version locally.
@@ -50,7 +50,18 @@ The CLI and MCP `projects` command also refresh on each call. Use the returned I
 
 ## Model handoff
 
-Model names are routing keys. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
+Enable the installed CLIs in the runner environment, for example:
+
+```sh
+export NSTACK_HARNESSES=claude,codex,opencode,agy
+export NSTACK_WORKSPACE_ROOT="$HOME/.local/share/nstack-graphs/workspaces"
+```
+
+Select **Claude Code**, **Codex**, **OpenCode** or **Antigravity** on an agent, review or prose test. The picker reads models and effort levels from that CLI on the runner. Lists are cached for one minute. **Default** uses the CLI setting.
+
+Choose **Add backup** to add up to three alternatives to a step. Set the model and effort for each. The runner tries them in order if a harness is signed out, lacks model access, times out or returns a provider error. A negative review or test verdict stops the step. **Open session → Attempt** shows each outcome. **Retry** starts with the primary again.
+
+Existing model names remain routing keys. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
 
 Example for a local OpenCode and Antigravity installation with authorized models:
 

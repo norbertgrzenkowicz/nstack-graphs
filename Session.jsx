@@ -1,6 +1,7 @@
 import React, { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
+import { attemptRoute, names } from './ModelPicker'
 import remarkGfm from 'remark-gfm'
 import {
   ArrowDownToLine,
@@ -466,7 +467,8 @@ export default function Session({ run, nodeId, close, initialTab = 'result' }) {
   if (current.attempts && current.status !== 'pending') attempts.set(current.attempts, current)
   const number = selected ?? current.attempts
   const step = attempts.get(number) || current
-  const label = run.graph.nodes.find((node) => node.id === nodeId)?.label || nodeId
+  const node = run.graph.nodes.find((node) => node.id === nodeId)
+  const label = node.label || nodeId
   const path = number
     ? `/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(nodeId)}/${number}`
     : null
@@ -545,7 +547,9 @@ export default function Session({ run, nodeId, close, initialTab = 'result' }) {
         >
           {[...attempts].reverse().map(([n, entry]) => (
             <option key={n} value={n}>
-              Attempt {n} · {entry.status}
+              {[`Attempt ${n}`, names[attemptRoute(node, entry).harness], entry.status]
+                .filter(Boolean)
+                .join(' · ')}
             </option>
           ))}
           {!number && <option value={0}>{step.status}</option>}

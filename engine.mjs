@@ -1,6 +1,7 @@
 import { execute } from './runner.mjs'
 import { createRecordings, launch } from './rex.mjs'
 import { createWorkspaces } from './workspaces.mjs'
+import { createModels, modelWorker } from './models.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -47,12 +48,14 @@ function dependencies(graph) {
   return { parents, children }
 }
 
-function change(run, nodeId, status, output = '', start = false) {
+function change(run, nodeId, status, output = '', start = false, nextBackup = 0) {
   const attempts = nodeId === null ? 0 : run.steps[nodeId].attempts + Number(start)
+  const backup = nodeId !== null && (status === 'pending' ? nextBackup : run.steps[nodeId].backup)
   const at = now()
-  run.events.push({ at, nodeId, status, output, attempts })
+  const step = { status, output, attempts, ...(backup ? { backup } : {}) }
+  run.events.push({ at, nodeId, ...step })
   if (nodeId === null) run.status = status
-  else run.steps[nodeId] = { status, output, attempts }
+  else run.steps[nodeId] = step
   run.updatedAt = at
 }
 
@@ -62,9 +65,9 @@ export function replay(run, count = run.events.length) {
   )
   const events = run.events.slice(0, count)
   let status = 'running'
-  for (const { nodeId, status: state, output, attempts } of events) {
-    if (nodeId === null) status = state
-    else steps[nodeId] = { status: state, output, attempts }
+  for (const { nodeId, at, ...step } of events) {
+    if (nodeId === null) status = step.status
+    else steps[nodeId] = step
   }
   return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
@@ -89,9 +92,8 @@ function timeout(value) {
   return value
 }
 
-function routes() {
+function routes(fallback) {
   const config = JSON.parse(process.env.NSTACK_GRAPH_WORKERS ?? '{}')
-  const fallback = timeout(Number(process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS ?? 300000))
   if (!config || typeof config !== 'object' || Array.isArray(config))
     throw Error('Invalid NSTACK_GRAPH_WORKERS')
   return new Map(
@@ -149,7 +151,12 @@ function apply(run, { action, nodeId, output = '', attempt }, children) {
 }
 
 export function createEngine(dir) {
-  const workers = routes()
+  const bundled = {
+    path: modelWorker,
+    timeoutMs: timeout(Number(process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS ?? 300000)),
+  }
+  const workers = routes(bundled.timeoutMs)
+  const models = createModels(workers)
   const session =
     process.env.NSTACK_REX === '1' ? process.env.NSTACK_REX_SESSION || 'Graph Runners' : null
   const active = new Map()
@@ -204,11 +211,17 @@ export function createEngine(dir) {
 
   function complete(id, nodeId, result) {
     const state = active.get(id)
+    if (!state) return
     const saved = row(id)
     if (saved.revision !== state.revision) return stopRun(id)
     state.jobs.delete(nodeId)
     const run = JSON.parse(saved.data)
-    change(run, nodeId, ...result)
+    if (result[0] === 'unavailable') {
+      const node = run.graph.nodes.find((n) => n.id === nodeId)
+      const next = (run.steps[nodeId].backup ?? 0) + 1
+      change(run, nodeId, 'failed', result[1])
+      if (node.backups?.[next - 1]) change(run, nodeId, 'pending', '', false, next)
+    } else change(run, nodeId, ...result)
     drive(run, saved.revision, dependencies(run.graph).parents)
   }
 
@@ -226,19 +239,21 @@ export function createEngine(dir) {
         if (!ids.every((key) => run.steps[key].status === 'passed')) continue
         const builtin =
           kind === 'test' && (!prompt || prompt === 'nonempty' || prompt.startsWith('contains:'))
-        const routed = !builtin && ['agent', 'test', 'review'].includes(kind) && workers.has(model)
+        const route = node.harness ? bundled : workers.get(model)
+        const routed = !builtin && ['agent', 'test', 'review'].includes(kind) && route
         if (routed && running >= 8) continue
         const inputs = Object.fromEntries(ids.map((key) => [key, run.steps[key].output]))
+        const backup = run.steps[id].backup
         const request = {
           task: run.task,
-          node,
+          node: backup ? { ...node, effort: undefined, ...node.backups[backup - 1] } : node,
           inputs,
           runId: run.id,
           attempt: run.steps[id].attempts + 1,
         }
         change(run, id, 'running', '', true)
         if (routed) {
-          requests.push(request)
+          requests.push({ request, route })
           running++
         } else if (builtin) {
           change(run, id, ...check(prompt, request))
@@ -278,8 +293,8 @@ export function createEngine(dir) {
         state.jobs.delete(key)
       }
     }
-    for (const request of requests) {
-      const { id: key, model } = request.node
+    for (const { request, route } of requests) {
+      const { id: key } = request.node
       const finish = (result) => {
         try {
           complete(id, key, result)
@@ -290,7 +305,7 @@ export function createEngine(dir) {
       }
       let stop
       try {
-        stop = startJob(run, request, workers.get(model), finish)
+        stop = prepareJob(run, request, route, finish)
       } catch (error) {
         let cancelled = false
         stop = () => {
@@ -303,6 +318,29 @@ export function createEngine(dir) {
       state.jobs.set(key, { stop, attempt: request.attempt })
     }
     return run
+  }
+
+  function prepareJob(run, request, route, finish) {
+    if (!request.node.harness) return startJob(run, request, route, finish)
+    let cancelled = false,
+      stop
+    models.check(request.node).then(
+      () => {
+        if (cancelled) return
+        try {
+          stop = startJob(run, request, route, finish)
+        } catch (error) {
+          finish(['failed', error.message])
+        }
+      },
+      (error) => {
+        if (!cancelled) finish(['unavailable', error.message])
+      },
+    )
+    return () => {
+      cancelled = true
+      stop?.()
+    }
   }
 
   function startJob(run, request, route, finish) {
@@ -340,7 +378,7 @@ export function createEngine(dir) {
         route,
         request,
         (result) => {
-          if (request.node.kind !== 'agent' || result[0] === 'failed') vt += `\n${result[1]}`
+          if (request.node.kind !== 'agent' || result[0] !== 'passed') vt += `\n${result[1]}`
           recorded(result, vt)
         },
         workspace,
@@ -389,6 +427,7 @@ export function createEngine(dir) {
   const sweep = setInterval(cleanup, 3600000)
   sweep.unref()
   return {
+    models,
     projects: () => workspaces.list(),
     recording: (id, nodeId, attempt) => recordings.get(get(id), nodeId, attempt),
     cleanup,

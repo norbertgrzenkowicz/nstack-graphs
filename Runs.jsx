@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react'
 import './runs.css'
+import { attemptRoute, HarnessIcon, names } from './ModelPicker'
 
 async function request(path, options) {
   const response = await fetch(path, options)
@@ -59,15 +60,16 @@ function replay(run, count) {
     run.graph.nodes.map(({ id }) => [id, { status: 'pending', attempts: 0, output: '' }]),
   )
   let status = 'running'
-  for (const { nodeId, status: state, output, attempts } of events) {
-    if (nodeId === null) status = state
-    else steps[nodeId] = { status: state, output, attempts }
+  for (const { nodeId, at, ...step } of events) {
+    if (nodeId === null) status = step.status
+    else steps[nodeId] = step
   }
   return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
 function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openStep }) {
   const [output, setOutput] = useState('')
+  const route = attemptRoute(node, step)
   return (
     <div className="runs-step">
       <button className="runs-row" aria-expanded={open} onClick={toggle}>
@@ -78,7 +80,14 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
       {open && (
         <div className="runs-inspect">
           <small>
-            {[node.kind, node.model, step.attempts > 0 && `Attempt ${step.attempts}`]
+            {route.harness && <HarnessIcon id={route.harness} />}
+            {[
+              step.backup && `Backup ${step.backup}`,
+              names[route.harness] || node.kind,
+              route.model,
+              route.effort,
+              step.attempts > 0 && `Attempt ${step.attempts}`,
+            ]
               .filter(Boolean)
               .join(' · ')}
           </small>

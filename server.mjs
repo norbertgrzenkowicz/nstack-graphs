@@ -211,8 +211,12 @@ export function createApp(
       if (graph.archived) fail(409, 'Restore this graph before running it.')
       if (version !== undefined && graph.version !== version)
         fail(409, 'Graph changed. Reload before running.')
+      for (const node of graph.nodes) {
+        if (node.harness && [node, ...(node.backups ?? [])].some((choice) => !choice.model.trim()))
+          fail(400, `${node.label}: choose a model for each harness.`)
+      }
       const source = await projects.source(project).catch((error) => fail(400, error.message))
-      if (source && store.read(id).version !== graph.version)
+      if (store.read(id).version !== graph.version)
         fail(409, 'Graph changed. Reload before running.')
       return runCommand(() => engine.start(graph, task, project, source))
     },
@@ -239,6 +243,14 @@ export function createApp(
     next()
   })
   const graph = '/api/graphs/:id'
+  app.get('/api/models', (_, res) => res.json(engine.models.info))
+  app.get('/api/models/:harness', async (req, res) => {
+    try {
+      res.json(await engine.models.list(req.params.harness))
+    } catch (error) {
+      fail(400, error.message)
+    }
+  })
   app.get('/api/projects', async (req, res) => {
     const scope = z.enum(['local', 'remote']).optional().parse(req.query.scope)
     res.json(req.query.details === '1' ? await projects.list(scope) : await runs.projects())

@@ -412,6 +412,141 @@ form input {
 .error {
   color: #ffa5a1;
 }
+.fields .harness {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  position: relative;
+  font-size: 13px;
+  color: #b6b6bf;
+}
+.harness legend {
+  padding: 0;
+  margin-bottom: 9px;
+  line-height: 22px;
+}
+.fields .harness label {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  min-height: 44px;
+  border-radius: 7px;
+  background: #1d1d20;
+  border: 1px solid #38383e;
+  color: #eeeeef;
+  cursor: pointer;
+  position: relative;
+}
+.fields .harness input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.harness label:has(:disabled) {
+  opacity: 0.48;
+  cursor: default;
+}
+@media (hover: hover) {
+  .harness label:hover:has(:enabled) {
+    border-color: #676771;
+  }
+}
+.harness label:has(:checked) {
+  background: #302a44;
+  border-color: var(--accent);
+}
+.harness label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.harness-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.harness-icon.opencode {
+  filter: invert(1);
+}
+small .harness-icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+.harness .manual {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  padding: 0 6px;
+  min-height: 27px;
+  font-size: 12px;
+}
+.harness .manual[aria-pressed='true'] {
+  color: var(--accent);
+  background: #b5a5ff12;
+}
+.model-warning {
+  color: #e8be7b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.backups,
+.backup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.backups small {
+  color: #b6b6bf;
+  line-height: 1.5;
+}
+.backup {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.backup-head {
+  display: flex;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 500;
+}
+.backup-head button {
+  color: #b6b6bf;
+  flex: none;
+}
+.backup-head .backup-toggle {
+  flex: 1;
+  color: #eee;
+  padding: 5px;
+  text-align: left;
+  justify-content: flex-start;
+}
+.backup-toggle span {
+  min-width: 0;
+}
+.backup-toggle small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 400;
+}
+.backup-toggle[aria-expanded='true'] {
+  color: var(--accent);
+}
+.fields .add-backup {
+  justify-self: start;
+  color: var(--accent);
+  font-size: 13px;
+  padding-inline: 5px;
+}
 .fields button,
 .inspect .row,
 .link {
@@ -466,12 +601,17 @@ aside summary {
   cursor: pointer;
 }
 .fields select {
-  text-transform: capitalize;
+  text-overflow: ellipsis;
+  text-transform: none;
+  color-scheme: dark;
   appearance: none;
   padding-right: 32px;
   background: #101012
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='%23bbbbbf'/%3E%3C/svg%3E")
     no-repeat right 12px center;
+}
+.fields select[aria-label='Type'] {
+  text-transform: capitalize;
 }
 .runs button.runs-primary:disabled {
   background: #393648;

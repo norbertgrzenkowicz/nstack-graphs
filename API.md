@@ -49,6 +49,8 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | GET `/api/graphs/:id/history` | | Full snapshots, newest first |
 | GET `/api/graphs/:id/snapshot.svg` | Optional `?version=1` | SVG, latest by default |
 | GET `/api/graphs/:id/runs` | | Runs, newest first |
+| GET `/api/models` | | Enabled harness IDs, configured aliases and worker names |
+| GET `/api/models/:harness` | | `{models:[{id,name,efforts,group?,default?}],warning?}` from the selected CLI |
 | GET `/api/projects` | Optional `?details=1&scope=local` or `remote` | Current project IDs. Detailed response: `{items:[{id,name,group,git}],warnings}` |
 | POST `/api/graphs/:id/runs` | `{task,version?,project?}` | Run on the current snapshot |
 | GET `/api/runs/:id` | | Run |
@@ -80,6 +82,18 @@ Object prototype names. All nodes and edges share one unique ID space. Both
 endpoints must exist. Empty graphs and cycles can be saved but cannot run.
 Limits are 1,000 nodes, 5,000 edges, 2,000,000 bytes per stored graph and
 3 MiB per request. Coordinates range from -1,000,000 to 1,000,000.
+
+For an explicit harness, set `harness` to `claude`, `codex`, `opencode` or `agy` and `model` to its catalog ID. Set `effort` to a listed variant. Omit it for the CLI default, except for Antigravity models with effort-specific IDs. `backups` is an optional ordered array of up to three selections. Example node:
+
+```json
+{
+  "id":"plan","label":"Plan","kind":"agent","prompt":"Write a plan","x":0,"y":0,
+  "harness":"claude","model":"opus","effort":"high",
+  "backups":[{"harness":"opencode","model":"openai/gpt-6.3-astra","effort":"medium"}]
+}
+```
+
+An attempt on a backup has a one-based `backup` index in its step and events. Without `harness`, `model` remains a configured worker name or manual handoff.
 
 Snapshots live in `graphs/<id>/<version>.json` under the data directory.
 Each save links a complete file into the next unused version. On 409, fetch

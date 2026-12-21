@@ -36,14 +36,17 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
   if (workspace.readOnly) env.NSTACK_READ_ONLY = '1'
   const child = spawn(path, [], { detached: grouped, shell: false, cwd: workspace.cwd, env })
   let done = false
-  const timer = setTimeout(() => stop(`Worker timed out after ${timeoutMs} ms`), timeoutMs)
+  const timer = setTimeout(
+    () => stop(`Worker timed out after ${timeoutMs} ms`, 'unavailable'),
+    timeoutMs,
+  )
   function finish(result) {
     if (done) return
     done = true
     clearTimeout(timer)
     if (result) complete(result)
   }
-  function stop(reason) {
+  function stop(reason, status = 'failed') {
     if (done) return
     if (child.pid) {
       try {
@@ -52,7 +55,7 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
         if (error.code !== 'ESRCH') child.kill('SIGKILL')
       }
     }
-    finish(reason && ['failed', reason])
+    finish(reason && [status, reason])
   }
   const streams = { stdout: [], stderr: [] }
   for (const [name, chunks] of Object.entries(streams)) {
@@ -69,7 +72,7 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
     if (done) return
     if (code !== 0)
       finish([
-        'failed',
+        code === 75 && request.node.harness ? 'unavailable' : 'failed',
         stripVTControlCharacters(streams.stderr.join('')).trim() ||
           `Worker failed: ${code ?? signal}`,
       ])
@@ -108,13 +111,13 @@ function pane(socket) {
       process.stdout.write(output)
     }
     write(
-      `\x1b[95m${stripVTControlCharacters(node.label || node.id)}\x1b[0m  ·  ${stripVTControlCharacters(node.model)}  ·  Attempt ${attempt}\n\n`,
+      `\x1b[95m${stripVTControlCharacters(node.label || node.id)}\x1b[0m  ·  ${stripVTControlCharacters([node.harness, node.model, node.effort].filter(Boolean).join(' · '))}  ·  Attempt ${attempt}\n\n`,
     )
     stop = execute(
       route,
       request,
       ([status, output]) => {
-        if (node.kind !== 'agent' || status === 'failed') write(`\n${output}\n`)
+        if (node.kind !== 'agent' || status !== 'passed') write(`\n${output}\n`)
         const ok = status === 'passed'
         process.exitCode = ok ? 0 : 1
         process.stdout.write(`\n\x1b[${ok ? 32 : 31}m${status}\x1b[0m\n`, () =>

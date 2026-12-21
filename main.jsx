@@ -22,6 +22,7 @@ import {
 import Canvas, { arrange, kinds, Title, Tool } from './Canvas'
 import Runs from './Runs'
 import Session from './Session'
+import ModelPicker, { ModelCatalog } from './ModelPicker'
 import '@fontsource-variable/inter'
 import './style.css'
 
@@ -80,7 +81,9 @@ function Inspector({ graph, selected, change, connect, select, add }) {
                 onChange={(e) =>
                   patch({
                     kind: e.target.value,
-                    model: ['approval', 'note'].includes(e.target.value) ? '' : node.model,
+                    ...(['approval', 'note'].includes(e.target.value)
+                      ? { model: '', harness: undefined, effort: undefined, backups: undefined }
+                      : {}),
                   })
                 }
               >
@@ -89,21 +92,7 @@ function Inspector({ graph, selected, change, connect, select, add }) {
                 ))}
               </select>
             </label>
-            {!['note', 'approval'].includes(node.kind) && (
-              <label>
-                Model
-                <input
-                  list="models"
-                  value={node.model}
-                  onChange={(e) => patch({ model: e.target.value })}
-                />
-                <datalist id="models">
-                  {['Astra', 'DeepSeek', 'Helium', 'Luna', 'Opus', 'Codex'].map((m) => (
-                    <option key={m}>{m}</option>
-                  ))}
-                </datalist>
-              </label>
-            )}
+            {!['note', 'approval'].includes(node.kind) && <ModelPicker node={node} patch={patch} />}
             <label>
               {node.kind === 'note' ? 'Notes' : 'Instructions'}
               <textarea
@@ -299,7 +288,7 @@ function App() {
       id: uid(),
       label: 'New step',
       kind: 'agent',
-      model: 'Astra',
+      model: '',
       prompt: '',
       x: parent?.x ?? 0,
       y: parent ? parent.y + 150 : Math.max(-150, ...graph.nodes.map((n) => n.y)) + 150,
@@ -583,7 +572,7 @@ function App() {
                       className={'entry ' + (selected === n.id ? 'active' : '')}
                       onClick={() => openStep(n.id)}
                     >
-                      <Title node={n} status={run?.steps[n.id]?.status} />
+                      <Title node={n} step={run?.steps[n.id]} />
                     </button>
                     {current.edges
                       .filter((e) => e.source === n.id)
@@ -752,4 +741,8 @@ function App() {
     </>
   )
 }
-createRoot(document.getElementById('root')).render(<App />)
+createRoot(document.getElementById('root')).render(
+  <ModelCatalog>
+    <App />
+  </ModelCatalog>,
+)

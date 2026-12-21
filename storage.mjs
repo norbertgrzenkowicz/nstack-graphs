@@ -3,18 +3,31 @@ import { linkSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSy
 import { join } from 'node:path'
 import { z } from 'zod'
 import { seeds } from './seeds.mjs'
+import { harnesses } from './models.mjs'
 
 export const identifier = z
   .string()
   .regex(/^[A-Za-z0-9_-]{1,128}$/)
   .refine((id) => !Object.hasOwn(Object.prototype, id), 'Reserved identifier')
 const coordinate = z.number().finite().min(-1e6).max(1e6)
+const selection = z
+  .object({
+    harness: z.enum(harnesses),
+    model: z.string().max(256),
+    effort: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{1,64}$/)
+      .optional(),
+  })
+  .strict()
 const node = z
   .object({
     id: identifier,
     label: z.string().max(512),
     kind: z.enum(['agent', 'review', 'test', 'approval', 'note']),
-    model: z.string().max(256),
+    ...selection.shape,
+    harness: selection.shape.harness.optional(),
+    backups: z.array(selection).max(3).optional(),
     prompt: z.string().max(65536),
     x: coordinate,
     y: coordinate,
@@ -45,9 +58,16 @@ export function fail(status, message) {
 }
 
 function validate(graph) {
+  for (const n of graph.nodes) {
+    if ((n.effort || n.backups?.length) && !n.harness)
+      fail(400, 'Effort and backups require a harness')
+    if (n.harness && ['approval', 'note'].includes(n.kind))
+      fail(400, 'This step does not use a harness')
+  }
   const nodes = new Set(graph.nodes.map((n) => n.id))
   if (nodes.size !== graph.nodes.length) fail(400, 'Duplicate node id')
-  if (new Set(graph.edges.map((e) => e.id)).size !== graph.edges.length) fail(400, 'Duplicate edge id')
+  if (new Set(graph.edges.map((e) => e.id)).size !== graph.edges.length)
+    fail(400, 'Duplicate edge id')
   for (const e of graph.edges) {
     if (nodes.has(e.id)) fail(400, `Edge id conflicts with node id ${e.id}`)
     if (!nodes.has(e.source) || !nodes.has(e.target)) fail(400, `Unknown endpoint on edge ${e.id}`)

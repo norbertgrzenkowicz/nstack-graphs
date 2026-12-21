@@ -6,8 +6,10 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { homedir } from 'node:os'
+import { legacyModel } from './models.mjs'
 
 class WorkerError extends Error {}
+class ProviderError extends WorkerError {}
 
 function workspace(runId) {
   const step = process.env.NSTACK_STEP_CWD
@@ -135,8 +137,19 @@ function render(bin, event, state) {
     (event.type === 'error' && !event.will_retry) ||
     event.type === 'turn.failed' ||
     event.is_error
-  )
+  ) {
     state.failed = true
+    const message =
+      event.error?.message ?? event.error?.data?.message ?? event.result ?? event.message
+    if (typeof message === 'string') {
+      if (/subscription|billing|payment required|insufficient credit/i.test(message))
+        state.reason = 'Check subscription or billing'
+      else if (/quota|rate limit|usage limit|too many requests/i.test(message))
+        state.reason = 'Provider limit reached'
+      else if (/unauthorized|authentication|not logged in|sign in/i.test(message))
+        state.reason = 'Sign-in required'
+    }
+  }
   if (bin === 'opencode') {
     const { part } = event
     if (event.type === 'step_start') state.output = ''
@@ -188,9 +201,9 @@ async function main() {
   const readOnly = process.env.NSTACK_READ_ONLY === '1'
   const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
   const models = JSON.parse(process.env.NSTACK_MODELS || '{}')
-  if (!Object.hasOwn(models, node.model))
+  if (!node.harness && !Object.hasOwn(models, node.model))
     throw new WorkerError('No provider configured for this model')
-  const model = models[node.model]
+  const { harness, model, effort } = node.harness ? node : legacyModel(models[node.model])
   const gate = node.kind === 'review' || node.kind === 'test'
   const prompt = [
     'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
@@ -204,30 +217,56 @@ async function main() {
       : 'Return concise evidence and handoff notes.',
   ].join('\n')
   function command() {
-    if (model === 'codex') {
+    if (harness === 'codex') {
       return [
         'codex',
         'exec',
         '--json',
         '--ephemeral',
         '--skip-git-repo-check',
+        ...(model ? ['--model', model] : []),
+        ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
         '--sandbox',
         gate || readOnly ? 'read-only' : 'workspace-write',
         '-',
       ]
     }
-    if (model.startsWith('agy/'))
+    if (harness === 'claude')
+      return [
+        'claude',
+        '-p',
+        '--verbose',
+        '--no-session-persistence',
+        '--output-format',
+        'stream-json',
+        '--model',
+        model,
+        ...(effort ? ['--effort', effort] : []),
+        ...(gate || readOnly ? [] : ['--permission-mode', 'acceptEdits']),
+      ]
+    if (harness === 'agy')
       return [
         'agy',
         ...(isolated ? ['--no-server'] : []),
         '--model',
-        model.slice(4),
+        effort ? `${model}-${effort}` : model,
         '--output-format',
         'stream-json',
         '-p',
         prompt,
       ]
-    return ['opencode', 'run', '--model', model, '--format', 'json', prompt]
+    if (harness === 'opencode')
+      return [
+        'opencode',
+        'run',
+        ...(isolated ? ['--standalone'] : []),
+        '--model',
+        effort ? `${model}#${effort}` : model,
+        '--format',
+        'json',
+        prompt,
+      ]
+    throw new WorkerError('Unknown harness')
   }
   const provider = command()
   const bin = provider[0]
@@ -235,7 +274,7 @@ async function main() {
   progress('start', `${bin} · ${readOnly ? 'read-only' : 'running'}`)
   const child = spawn(exe, args, {
     cwd,
-    stdio: [bin === 'codex' ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+    stdio: [bin === 'codex' || bin === 'claude' ? 'pipe' : 'ignore', 'pipe', 'ignore'],
   })
   if (child.stdin) child.stdin.on('error', () => {}).end(prompt)
   const exited = once(child, 'close').catch(() => ['spawn failed'])
@@ -249,15 +288,17 @@ async function main() {
     }
   }
   const [code] = await exited
-  if (code !== 0) throw new WorkerError(`${exe} exited with ${code}`)
-  if (state.failed) throw new WorkerError('Provider stream failed')
+  if (code === 'spawn failed' && isolated) throw new WorkerError('Could not start bwrap')
+  if (state.reason) throw new ProviderError(`${bin}: ${state.reason}`)
+  if (code !== 0) throw new ProviderError(`${bin} exited with ${code}`)
+  if (state.failed) throw new ProviderError('Provider stream failed')
   if (typeof state.output !== 'string' || !state.output.trim())
-    throw new WorkerError('No model response')
+    throw new ProviderError('No model response')
   progress('done', bin, 32)
   console.log(state.output.trim())
 }
 
 main().catch((error) => {
   console.error(error instanceof WorkerError ? error.message : 'Worker setup or provider failed')
-  process.exitCode = 1
+  process.exitCode = error instanceof ProviderError ? 75 : 1
 })
