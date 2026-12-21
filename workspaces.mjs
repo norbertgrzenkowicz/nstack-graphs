@@ -123,20 +123,27 @@ export function createWorkspaces(dir, db) {
   }
 
   function project(run) {
-    const root = roots.get(run.project)
-    if (!root) throw Error(`Unknown project: ${run.project}`)
     const saved = read(run, 'project')
+    const root = saved?.discovered ? saved.root : roots.get(run.project)
+    if (!root) throw Error(`Unknown project: ${run.project}`)
     if (saved?.root !== root || saved.name !== run.project || realpathSync(root) !== root)
       throw Error('Project configuration changed')
     return saved
   }
 
-  function init(run) {
+  function init(run, source) {
     if (!run.project) return
-    const root = roots.get(run.project)
+    const root = source ? realpathSync(source) : roots.get(run.project)
     if (!root) throw Error(`Unknown project: ${run.project}`)
     if (read(run, 'project')) return project(run)
-    const base = rev(root, '--verify', 'HEAD^{commit}')
+    let base
+    try {
+      if (rev(root, '--is-bare-repository') !== 'true' && rev(root, '--show-toplevel') !== root)
+        throw Error('Invalid project root')
+      base = rev(root, '--verify', 'HEAD^{commit}')
+    } catch {
+      throw Error('Select a Git project with at least one commit or a plain folder.')
+    }
     const ref = rev(root, '--symbolic-full-name', 'HEAD')
     const target = ref.startsWith('refs/heads/') ? ref : base
     const parent = resolve(dir)
@@ -146,7 +153,11 @@ export function createWorkspaces(dir, db) {
     const path = realpathSync(folder)
     if (path === root || path.startsWith(root + sep))
       throw Error('Store workspaces outside the project')
-    insert.run(run.id, 'project', JSON.stringify({ root, name: run.project, base, target }))
+    insert.run(
+      run.id,
+      'project',
+      JSON.stringify({ root, name: run.project, base, target, discovered: Boolean(source) }),
+    )
   }
 
   function dependencies(run, node) {

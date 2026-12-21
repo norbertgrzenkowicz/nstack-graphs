@@ -282,25 +282,72 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
   )
 }
 
+function useProjects(enabled) {
+  const [sources, setSources] = useState({})
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    const active = new Set()
+    async function read(scope) {
+      if (active.has(scope)) return
+      active.add(scope)
+      try {
+        const data = await request(`/api/projects?details=1&scope=${scope}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+        if (!controller.signal.aborted) setSources((previous) => ({ ...previous, [scope]: data }))
+      } catch {
+        if (!controller.signal.aborted)
+          setSources((previous) => ({
+            ...previous,
+            [scope]: { items: [], warnings: [`Couldn’t load ${scope} projects`] },
+          }))
+      } finally {
+        active.delete(scope)
+      }
+    }
+    function sync() {
+      if (document.hidden) return
+      read('local')
+      read('remote')
+    }
+    sync()
+    const timer = setInterval(sync, 30000)
+    window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      window.removeEventListener('focus', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [enabled])
+  const lists = [sources.local, sources.remote].filter(Boolean)
+  return {
+    items: lists.flatMap((list) => list.items),
+    warnings: lists.flatMap((list) => list.warnings),
+  }
+}
+
 function RunPanel({ graph, onRun, close, openStep }) {
   const path = `/api/graphs/${encodeURIComponent(graph.id)}/runs`
   const [history, setHistory] = useState(null)
   const [task, setTask] = useState('')
-  const [projects, setProjects] = useState([])
   const [project, setProject] = useState('')
   const [id, setId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const run = history?.find((item) => item.id === id)
+  const { items: projects, warnings } = useProjects(!id)
+  const selected = projects.find((item) => item.id === project)
+  const missing = Boolean(project && !selected)
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.all([path, '/api/projects'].map((url) => request(url, { signal: controller.signal })))
-      .then(([items, names]) => {
-        setHistory(items)
-        setProjects(names)
-      })
+    request(path, { signal: controller.signal })
+      .then(setHistory)
       .catch((err) => {
         if (!controller.signal.aborted) setError(err.message)
       })
@@ -403,21 +450,45 @@ function RunPanel({ graph, onRun, close, openStep }) {
                 submit({ task: task.trim(), version: graph.version, project: project || undefined })
               }}
             >
-              {projects.length > 0 && (
+              {(projects.length > 0 || missing) && (
                 <label>
                   Project
                   <select
+                    aria-label="Project"
                     value={project}
                     disabled={busy}
                     onChange={(e) => setProject(e.target.value)}
                   >
                     <option value="">No project</option>
-                    {projects.map((name) => (
-                      <option key={name}>{name}</option>
-                    ))}
+                    {missing && (
+                      <option value={project} disabled>
+                        {project} · unavailable
+                      </option>
+                    )}
+                    {Object.entries(Object.groupBy(projects, (item) => item.group)).map(
+                      ([group, items]) => (
+                        <optgroup key={group} label={group}>
+                          {items.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ),
+                    )}
                   </select>
+                  {selected && (
+                    <small>
+                      {selected.group} · {selected.git ? 'Git' : 'Folder'}
+                    </small>
+                  )}
                 </label>
               )}
+              {warnings.map((text) => (
+                <small role="status" key={text}>
+                  {text}
+                </small>
+              ))}
               <label>
                 Task
                 <textarea
@@ -430,13 +501,17 @@ function RunPanel({ graph, onRun, close, openStep }) {
                 />
               </label>
               <small>
-                {project
-                  ? 'Starts from the current commit. Changes stay on separate branches.'
-                  : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
+                {missing
+                  ? 'Choose an available project to start.'
+                  : project
+                    ? selected.git
+                      ? 'Starts from the current commit. Changes stay on separate branches.'
+                      : 'Starts from an isolated snapshot of this folder.'
+                    : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
               </small>
               <button
                 className="runs-primary"
-                disabled={busy || !history || !task.trim() || !graph.nodes.length}
+                disabled={busy || missing || !history || !task.trim() || !graph.nodes.length}
               >
                 <Play />
                 {busy ? 'Starting…' : 'Start run'}

@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { createEngine } from './engine.mjs'
+import { createProjects } from './projects.mjs'
 import { focusPane } from './rex.mjs'
 import { createStore, draft, fail, identifier, revision } from './storage.mjs'
 
@@ -127,9 +128,9 @@ function runCommand(fn) {
 function mcp(store, runs) {
   const server = new McpServer({ name: 'nstack-graphs', version: '1.0.0' })
   function tool(name, description, inputSchema, fn) {
-    server.registerTool(name, { description, inputSchema }, (args) => {
+    server.registerTool(name, { description, inputSchema }, async (args) => {
       try {
-        const value = fn(args)
+        const value = await fn(args)
         return {
           content: [
             { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) },
@@ -201,15 +202,19 @@ export function createApp(
 ) {
   const store = createStore(dir)
   const engine = createEngine(dir)
+  const projects = createProjects(dir, engine.projects)
   const runs = {
-    projects: engine.projects,
-    start(id, body) {
+    projects: async () => (await projects.list()).items.map((item) => item.id),
+    async start(id, body) {
       const { task, version, project } = execution.parse(body)
       const graph = store.read(id)
       if (graph.archived) fail(409, 'Restore this graph before running it.')
       if (version !== undefined && graph.version !== version)
         fail(409, 'Graph changed. Reload before running.')
-      return runCommand(() => engine.start(graph, task, project))
+      const source = await projects.source(project).catch((error) => fail(400, error.message))
+      if (source && store.read(id).version !== graph.version)
+        fail(409, 'Graph changed. Reload before running.')
+      return runCommand(() => engine.start(graph, task, project, source))
     },
     get: (id) => runCommand(() => engine.get(identifier.parse(id))),
     action(id, body, fromWeb = false) {
@@ -234,7 +239,10 @@ export function createApp(
     next()
   })
   const graph = '/api/graphs/:id'
-  app.get('/api/projects', (_, res) => res.json(engine.projects()))
+  app.get('/api/projects', async (req, res) => {
+    const scope = z.enum(['local', 'remote']).optional().parse(req.query.scope)
+    res.json(req.query.details === '1' ? await projects.list(scope) : await runs.projects())
+  })
   app.get('/api/graphs', (_, res) => res.json(store.list()))
   app.post('/api/graphs', (req, res) => res.status(201).json(store.create(req.body)))
   app.get(graph, (req, res) => res.json(store.read(req.params.id)))
@@ -245,8 +253,8 @@ export function createApp(
     res.type('image/svg+xml').send(svg(store.read(req.params.id, version)))
   })
   app.get(`${graph}/runs`, (req, res) => res.json(engine.list(store.read(req.params.id).id)))
-  app.post(`${graph}/runs`, (req, res) => {
-    res.status(201).json(runs.start(req.params.id, req.body))
+  app.post(`${graph}/runs`, async (req, res) => {
+    res.status(201).json(await runs.start(req.params.id, req.body))
   })
   app.get('/api/runs/:id', (req, res) => res.json(runs.get(req.params.id)))
   const step = '/api/runs/:id/steps/:nodeId/:attempt'

@@ -383,7 +383,7 @@ export function createEngine(dir) {
     projects: () => workspaces.list(),
     recording: (id, nodeId, attempt) => recordings.get(get(id), nodeId, attempt),
     cleanup,
-    start(graph, task, project) {
+    start(graph, task, project, source) {
       if (!text(task)) throw Error('Task must be non-empty text')
       graph = JSON.parse(JSON.stringify(graph))
       const { parents } = dependencies(graph)
@@ -396,7 +396,7 @@ export function createEngine(dir) {
         createdAt: now(),
         events: [],
       })
-      if (project) workspaces.init(run)
+      if (project) workspaces.init(run, source)
       change(run, null, 'running')
       return drive(run, 0, parents)
     },

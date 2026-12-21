@@ -37,15 +37,26 @@ Set `NSTACK_REX=1` to launch workers in Rex on the server host. Install the Rex 
 
 The browser loads Ghostty only on demand. Live views refresh from the Rex terminal; closing the viewer does not stop work. The server saves the last terminal screen and scrollback, not a timed video. An hourly sweep retires exited panes 24 hours after a run ends. Results, terminal captures and patches remain in `runs.sqlite`. Without Rex, completed workers show their saved output. Previous runs and manual steps still have their results.
 
+## Live project selection
+
+```sh
+export NSTACK_PROJECT_DISCOVERY=1
+export NSTACK_MAC_HOST=build-mac
+```
+
+Set the second variable to an SSH host with noninteractive access. No project list is required. The picker reads `~/Projects` and `~/projects` on each enabled machine when **Runs** opens, whenever the page regains focus and every 30 seconds while visible. Linux and MacBook load independently. A missing selection blocks submission until it returns or you choose another project.
+
+The CLI and MCP `projects` command also refresh on each call. Use the returned ID, for example `./cli.mjs run Engineering --project 'MacBook:~/Projects/app' 'Check layout'`. Discovery requires Python 3 on the selected machines and `rsync` for non-Git folders. See [Git workspaces](WORKSPACES.md) for what gets copied.
+
 ## Model handoff
 
-Model names are routing keys. Unconfigured steps wait for manual results. The server accepts project names from an allowlist. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch. See [Git workspaces](WORKSPACES.md) for retention and integration.
+Model names are routing keys. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
 
 Example for a local OpenCode and Antigravity installation with authorized models:
 
 ```sh
 export NSTACK_WORKSPACE_ROOT="$HOME/.local/share/nstack-graphs/workspaces"
-export NSTACK_PROJECTS='{"app":"/absolute/path/to/app"}'
+export NSTACK_PROJECT_DISCOVERY=1
 export NSTACK_REX=1
 export NSTACK_MODELS='{"Astra":"openai/gpt-6.3-astra","Helium":"agy/gemini-helium-high","DeepSeek":"opencode-go/deepseek-v4.1-flash","Luna":"openai/gpt-6-luna"}'
 export NSTACK_GRAPH_WORKERS="$(node --input-type=module -e 'console.log(JSON.stringify(Object.fromEntries(Object.keys(JSON.parse(process.env.NSTACK_MODELS)).map(key=>[key,process.cwd()+"/model-worker.mjs"]))))')"

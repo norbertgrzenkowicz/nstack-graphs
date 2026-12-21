@@ -49,7 +49,7 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | GET `/api/graphs/:id/history` | | Full snapshots, newest first |
 | GET `/api/graphs/:id/snapshot.svg` | Optional `?version=1` | SVG, latest by default |
 | GET `/api/graphs/:id/runs` | | Runs, newest first |
-| GET `/api/projects` | | Configured project names |
+| GET `/api/projects` | Optional `?details=1&scope=local` or `remote` | Current project IDs. Detailed response: `{items:[{id,name,group,git}],warnings}` |
 | POST `/api/graphs/:id/runs` | `{task,version?,project?}` | Run on the current snapshot |
 | GET `/api/runs/:id` | | Run |
 | GET `/api/runs/:id/steps/:nodeId/:attempt` | | Terminal capture (`vt`, `cols`, `rows`), `live`, `available`, `diff`, `branch`, optional `pane` and `clients` |
@@ -110,7 +110,7 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 | `create` | `{name,nodes,edges}` |
 | `patch` | `{id,version,name?,nodes?,edges?,archived?}` replaces supplied fields, including entire arrays |
 | `history` | `{id}` |
-| `projects` | `{}` returns configured project names |
+| `projects` | `{}` returns live project IDs and configured aliases |
 | `graph_execute`, `execute` | `{id,task,version?,project?}` starts only if the optional version matches the current graph |
 | `actions` | `{runId}` reads a run. Add `action`, `nodeId`, `attempt` and `output` as for HTTP to update it. |
 

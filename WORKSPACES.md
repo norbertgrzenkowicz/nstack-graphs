@@ -1,5 +1,19 @@
 # Git workspaces
 
+## Discovery
+
+The server reads directory names on demand. Set `NSTACK_PROJECT_DISCOVERY=1` for Linux and `NSTACK_MAC_HOST` for a Mac SSH host. Both check `~/Projects` and `~/projects`, counting the same directory once on case-insensitive filesystems. Entries include top-level project folders and one level of nested Git checkouts inside non-repository folders. Hidden non-project state and non-Git symlinks are skipped.
+
+Each start rechecks the ID against its source. The directory listing never transfers project contents. Only the chosen project is prepared:
+
+- Local Git: use the current commit in place as the worktree base.
+- Mac Git: fetch the checked-out commit over SSH, excluding uncommitted changes.
+- Other folders: copy a snapshot with `rsync`, skipping Git metadata, `.env` files, keys, common caches and unsafe links. Git ignore rules apply when recording the snapshot.
+
+For Mac and folder snapshots, the server reuses a local bare Git repository under `DATA_DIR/sources/` per source. Branches and worktrees live on the Linux runner. Selecting the Mac as a source does not write changes back to the Mac. The optional Xcode worker runs builds there. Existing runs keep their original base when the picker refreshes.
+
+## Optional fixed aliases
+
 Set `NSTACK_PROJECTS` before starting the engine. Use local Git repositories with
 at least one commit and Git 2.38 or newer. Keep the private engine state directory
 outside the project checkouts.
@@ -8,9 +22,7 @@ outside the project checkouts.
 export NSTACK_PROJECTS='{"app":"/home/me/Projects/app","docs":"/home/me/Projects/docs"}'
 ```
 
-Select a project by its configured name, for example `app`. Paths from a graph
-or run request do not select repositories. `createWorkspaces(dir).list()` returns
-the configured names. Keep the mapping stable while runs are open.
+Select an alias by its configured name, for example `app`. Arbitrary paths from a graph or run request do not select repositories. Keep the mapping stable while runs are open.
 
 `init(run)` pins the project's current commit and branch. Uncommitted changes
 stay in the original checkout. Each routed attempt gets a separate `nstack/…`

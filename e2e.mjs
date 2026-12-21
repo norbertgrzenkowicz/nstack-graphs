@@ -1,5 +1,5 @@
 import { chromium } from 'playwright'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
@@ -7,9 +7,20 @@ import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'graphs-ui-'))
-const server = createApp(dir).listen(0, '127.0.0.1')
+const home = process.env.HOME
+Object.assign(process.env, {
+  HOME: dir,
+  NSTACK_PROJECT_DISCOVERY: '1',
+  NSTACK_PROJECTS: '{}',
+  NSTACK_MAC_HOST: '',
+})
+mkdirSync(join(dir, 'Projects'))
+const server = createApp(join(dir, 'state')).listen(0, '127.0.0.1')
 await once(server, 'listening')
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' })
+const browser = await chromium.launch({
+  executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
+  env: { ...process.env, HOME: home },
+})
 const errors = []
 try {
   for (const width of [1340, 390]) {
@@ -38,8 +49,17 @@ try {
     await page.waitForSelector('.save:disabled')
     await page.reload()
     await page.getByText('2 steps · 1 connection').waitFor()
+    const folder = join(dir, 'Projects', `Project ${width}`)
+    mkdirSync(folder)
     await click('Runs')
     await page.getByLabel('Task', { exact: true }).fill('Check approval')
+    const picker = page.getByRole('combobox', { name: 'Project' })
+    await picker.selectOption(`Linux:~/Projects/Project ${width}`)
+    renameSync(folder, folder + ' new')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByText('Choose an available project to start.').waitFor()
+    assert.ok(await page.getByRole('button', { name: 'Start run' }).isDisabled())
+    await picker.selectOption(`Linux:~/Projects/Project ${width} new`)
     await click('Start run')
     await page.getByLabel('Evidence', { exact: true }).fill('QA rejected')
     await click('Fail')
