@@ -64,6 +64,10 @@
   font-size: 15px;
   font-weight: 500;
 }
+.session-run {
+  color: var(--muted);
+  font-weight: 400;
+}
 .session i[data-status] {
   background: var(--muted);
   width: 7px;
@@ -378,6 +382,7 @@
     padding: 4px 6px 4px 14px;
   }
   .session header button:first-of-type,
+  .session-run,
   .session-resize {
     display: none;
   }

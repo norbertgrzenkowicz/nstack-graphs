@@ -275,7 +275,9 @@ export function createApp(
     if (!pane) fail(409, 'Pane unavailable')
     try {
       await focusPane(pane, clientId)
-    } catch {
+    } catch (error) {
+      if (/not accepting actions|Turn on Remote Control/i.test(error.stderr))
+        fail(409, 'In the Rex app, turn on Settings → General → Remote Control.')
       fail(409, 'Cannot focus that Rex client')
     }
     res.json({ ok: true })

@@ -215,6 +215,13 @@ main,
 .play:disabled {
   background: #343339;
 }
+.run-history {
+  flex: none;
+  margin: 0 8px 0 2px;
+}
+.run-history[aria-expanded='true'] {
+  background: #ffffff0d;
+}
 .save {
   font-weight: 400;
   font-size: 13px;
@@ -544,6 +551,10 @@ aside summary {
   .play {
     padding: 0 10px;
   }
+  .run-history {
+    padding: 0 8px;
+    margin: 0 4px 0 0;
+  }
   .sub {
     padding: 6px 12px 6px 18px;
     font-size: 12px;
@@ -591,6 +602,15 @@ aside summary {
   }
   .error {
     width: 94vw;
+  }
+}
+@media (max-width: 560px) {
+  .bar .play span,
+  .bar .run-history svg {
+    display: none;
+  }
+  .bar .play {
+    width: 44px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

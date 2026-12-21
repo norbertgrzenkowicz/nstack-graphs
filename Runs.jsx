@@ -16,7 +16,6 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { Markdown } from './Session'
 import './runs.css'
 
 async function request(path, options) {
@@ -88,16 +87,6 @@ function Step({ node, step, open, toggle, busy, act, readOnly, canRestart, openS
               <summary>Prompt</summary>
               <pre>{node.prompt}</pre>
             </details>
-          )}
-          {step.output && (
-            <div>
-              <small>Result</small>
-              <div className="runs-preview">
-                <Markdown
-                  text={step.output.slice(0, 800) + (step.output.length > 800 ? '…' : '')}
-                />
-              </div>
-            </div>
           )}
           {step.attempts > 0 && (
             <button onClick={() => openStep(node.id)}>
@@ -330,21 +319,22 @@ function useProjects(enabled) {
   }
 }
 
-function RunPanel({ graph, onRun, close, openStep }) {
+function RunPanel({ graph, onRun, close, openStep, creating, id, setId }) {
   const path = `/api/graphs/${encodeURIComponent(graph.id)}/runs`
   const [history, setHistory] = useState(null)
   const [task, setTask] = useState('')
   const [project, setProject] = useState('')
-  const [id, setId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const run = history?.find((item) => item.id === id)
-  const { items: projects, warnings } = useProjects(!id)
+  const { items: projects, warnings } = useProjects(creating)
   const selected = projects.find((item) => item.id === project)
   const missing = Boolean(project && !selected)
 
   useEffect(() => {
+    setError('')
+    if (creating || id) return
     const controller = new AbortController()
     request(path, { signal: controller.signal })
       .then(setHistory)
@@ -352,7 +342,7 @@ function RunPanel({ graph, onRun, close, openStep }) {
         if (!controller.signal.aborted) setError(err.message)
       })
     return () => controller.abort()
-  }, [path, reload])
+  }, [path, reload, creating, id])
 
   useEffect(() => {
     if (!id) onRun(null)
@@ -360,7 +350,8 @@ function RunPanel({ graph, onRun, close, openStep }) {
   useEffect(() => () => onRun(null), [onRun])
 
   useEffect(() => {
-    if (busy || !history || (run && ['passed', 'cancelled'].includes(run.status))) return
+    if (creating || busy || !history || (run && ['passed', 'cancelled'].includes(run.status)))
+      return
     const controller = new AbortController()
     const timer = setInterval(
       async () => {
@@ -382,7 +373,7 @@ function RunPanel({ graph, onRun, close, openStep }) {
       clearInterval(timer)
       controller.abort()
     }
-  }, [busy, run, history, path])
+  }, [busy, run, history, path, creating])
 
   async function submit(body) {
     setBusy(true)
@@ -394,7 +385,7 @@ function RunPanel({ graph, onRun, close, openStep }) {
         body: JSON.stringify(body),
       })
       setHistory((items) =>
-        run ? items.map((item) => (item.id === next.id ? next : item)) : [next, ...items],
+        run ? items.map((item) => (item.id === next.id ? next : item)) : [next, ...(items ?? [])],
       )
       setId(next.id)
       setTask('')
@@ -406,9 +397,9 @@ function RunPanel({ graph, onRun, close, openStep }) {
   }
 
   return (
-    <section className="runs" aria-label="Runs">
+    <section className="runs" aria-label={creating ? 'Start a run' : 'Runs'}>
       <div className="runs-head">
-        <h2>Runs</h2>
+        <h2>{creating ? 'Start a run' : run ? `Run #${run.runNumber}` : 'Runs'}</h2>
         <button className="runs-quiet" onClick={close} aria-label="Close runs">
           <X />
         </button>
@@ -416,7 +407,7 @@ function RunPanel({ graph, onRun, close, openStep }) {
       {error && (
         <div className="runs-error" role="alert">
           {error}
-          {!history && (
+          {!creating && !history && (
             <button
               onClick={() => {
                 setError('')
@@ -428,7 +419,7 @@ function RunPanel({ graph, onRun, close, openStep }) {
           )}
         </div>
       )}
-      <div className="runs-scroll" key={id}>
+      <div className="runs-scroll" key={creating ? 'new' : id}>
         {run ? (
           <RunDetail
             run={run}
@@ -441,111 +432,112 @@ function RunPanel({ graph, onRun, close, openStep }) {
               setId(null)
             }}
           />
-        ) : (
-          <>
-            <form
-              className="runs-block"
-              onSubmit={(event) => {
-                event.preventDefault()
-                submit({ task: task.trim(), version: graph.version, project: project || undefined })
-              }}
-            >
-              {(projects.length > 0 || missing) && (
-                <label>
-                  Project
-                  <select
-                    aria-label="Project"
-                    value={project}
-                    disabled={busy}
-                    onChange={(e) => setProject(e.target.value)}
-                  >
-                    <option value="">No project</option>
-                    {missing && (
-                      <option value={project} disabled>
-                        {project} · unavailable
-                      </option>
-                    )}
-                    {Object.entries(Object.groupBy(projects, (item) => item.group)).map(
-                      ([group, items]) => (
-                        <optgroup key={group} label={group}>
-                          {items.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ),
-                    )}
-                  </select>
-                  {selected && (
-                    <small>
-                      {selected.group} · {selected.git ? 'Git' : 'Folder'}
-                    </small>
-                  )}
-                </label>
-              )}
-              {warnings.map((text) => (
-                <small role="status" key={text}>
-                  {text}
-                </small>
-              ))}
+        ) : creating ? (
+          <form
+            className="runs-block"
+            onSubmit={(event) => {
+              event.preventDefault()
+              submit({ task: task.trim(), version: graph.version, project: project || undefined })
+            }}
+          >
+            {(projects.length > 0 || missing) && (
               <label>
-                Task
-                <textarea
-                  rows={3}
-                  required
-                  value={task}
+                Project
+                <select
+                  aria-label="Project"
+                  value={project}
                   disabled={busy}
-                  onChange={(e) => setTask(e.target.value)}
-                  placeholder="What should this graph do?"
-                />
-              </label>
-              <small>
-                {missing
-                  ? 'Choose an available project to start.'
-                  : project
-                    ? selected.git
-                      ? 'Starts from the current commit. Changes stay on separate branches.'
-                      : 'Starts from an isolated snapshot of this folder.'
-                    : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
-              </small>
-              <button
-                className="runs-primary"
-                disabled={busy || missing || !history || !task.trim() || !graph.nodes.length}
-              >
-                <Play />
-                {busy ? 'Starting…' : 'Start run'}
-              </button>
-            </form>
-            <div className="runs-list">
-              <h3>
-                History <small>{history?.length}</small>
-              </h3>
-              {!history && !error && <p role="status">Loading runs…</p>}
-              {history?.length === 0 && <p>No runs yet.</p>}
-              {history?.map((item) => (
-                <button
-                  key={item.id}
-                  className="runs-row"
-                  disabled={busy}
-                  onClick={() => {
-                    setError('')
-                    setId(item.id)
-                  }}
+                  onChange={(e) => setProject(e.target.value)}
                 >
-                  <span className="runs-name">
-                    {item.task}
-                    <small>
-                      {item.project && `${item.project} · `}v{item.graph.version} ·{' '}
-                      {timestamp(item.createdAt || item.events[0]?.at)}
-                    </small>
-                  </span>
-                  <Status status={item.status} />
-                  <ChevronRight />
-                </button>
-              ))}
-            </div>
-          </>
+                  <option value="">No project</option>
+                  {missing && (
+                    <option value={project} disabled>
+                      {project} · unavailable
+                    </option>
+                  )}
+                  {Object.entries(Object.groupBy(projects, (item) => item.group)).map(
+                    ([group, items]) => (
+                      <optgroup key={group} label={group}>
+                        {items.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ),
+                  )}
+                </select>
+                {selected && (
+                  <small>
+                    {selected.group} · {selected.git ? 'Git' : 'Folder'}
+                  </small>
+                )}
+              </label>
+            )}
+            {warnings.map((text) => (
+              <small role="status" key={text}>
+                {text}
+              </small>
+            ))}
+            <label>
+              Task
+              <textarea
+                rows={3}
+                autoFocus
+                required
+                value={task}
+                disabled={busy}
+                onChange={(e) => setTask(e.target.value)}
+                placeholder="What should this graph do?"
+              />
+            </label>
+            <small>
+              {missing
+                ? 'Choose an available project to start.'
+                : project
+                  ? selected.git
+                    ? 'Starts from the current commit. Changes stay on separate branches.'
+                    : 'Starts from an isolated snapshot of this folder.'
+                  : 'Unconfigured models wait for manual results. Approvals always require a decision.'}
+            </small>
+            <button
+              className="runs-primary"
+              disabled={busy || missing || !task.trim() || !graph.nodes.length}
+            >
+              <Play />
+              {busy ? 'Starting…' : 'Start run'}
+            </button>
+          </form>
+        ) : (
+          <div className="runs-list">
+            <h3>
+              History <small>{history?.length}</small>
+            </h3>
+            {!history && !error && <p role="status">Loading runs…</p>}
+            {history?.length === 0 && <p>No runs yet.</p>}
+            {history?.map((item) => (
+              <button
+                key={item.id}
+                className="runs-row"
+                disabled={busy}
+                onClick={() => {
+                  setError('')
+                  setId(item.id)
+                }}
+              >
+                <span className="runs-name">
+                  <span className="runs-number">Run #{item.runNumber}</span>
+                  {item.task}
+                  <small>
+                    {item.project && `${item.project} · `}v{item.graph.version} ·{' '}
+                    {timestamp(item.createdAt || item.events[0]?.at)}
+                  </small>
+                </span>
+                <Status status={item.status} />
+                <ChevronRight />
+              </button>
+            ))}
+          </div>
         )}
       </div>
     </section>

@@ -160,9 +160,18 @@ export function createEngine(dir) {
   db.exec(`CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY, graphId TEXT NOT NULL, revision INTEGER NOT NULL,
     owner INTEGER, data TEXT NOT NULL
-  )`)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS runs_by_number ON runs(graphId, json_extract(data, '$.runNumber'));
+  WITH numbered AS MATERIALIZED (
+    SELECT id, row_number() OVER (PARTITION BY graphId ORDER BY rowid) AS n FROM runs
+  )
+  UPDATE runs SET data=json_set(data,'$.runNumber',(SELECT n FROM numbered WHERE numbered.id=runs.id))
+  WHERE json_extract(data,'$.runNumber') IS NULL`)
   const read = db.prepare('SELECT * FROM runs WHERE id = ?')
-  const insert = db.prepare('INSERT INTO runs VALUES (?, ?, 1, ?, ?)')
+  const insert = db.prepare(`INSERT INTO runs
+    SELECT ?, ?, 1, ?, json_set(?, '$.runNumber', coalesce(max(json_extract(data,'$.runNumber')),0)+1)
+    FROM runs WHERE graphId = ?
+    RETURNING json_extract(data,'$.runNumber') AS runNumber`)
   const update = db.prepare(`UPDATE runs SET revision = revision + 1, owner = ?, data = ?
     WHERE id = ? AND revision = ?`)
 
@@ -251,7 +260,7 @@ export function createEngine(dir) {
     const owner = running ? process.pid : null
     const data = JSON.stringify(run)
     const id = run.id
-    if (!revision) insert.run(id, run.graphId, owner, data)
+    if (!revision) run.runNumber = insert.get(id, run.graphId, owner, data, run.graphId).runNumber
     else if (!update.run(owner, data, id, revision).changes) {
       stopRun(id)
       throw Error('Run changed concurrently. Refresh and retry.')
@@ -317,7 +326,7 @@ export function createEngine(dir) {
     if (session)
       stop = launch(
         session,
-        run.graph,
+        run,
         request,
         route,
         workspace,

@@ -141,6 +141,11 @@
 .runs .runs-row > svg {
   color: var(--quiet);
 }
+.runs .runs-number {
+  color: #c3b9ff;
+  margin-right: 8px;
+  font-variant-numeric: tabular-nums;
+}
 .runs .runs-row[aria-expanded='true'] {
   background: #26252c;
 }
@@ -212,12 +217,6 @@
   margin: 0;
   accent-color: var(--accent);
   cursor: pointer;
-}
-.runs .runs-preview {
-  margin-top: 6px;
-  max-height: 10em;
-  overflow: auto;
-  user-select: text;
 }
 .runs textarea,
 .runs select {

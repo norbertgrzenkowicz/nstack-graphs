@@ -24,9 +24,9 @@ async function json(...args) {
 }
 const target = (pane) => ['-s', pane.sessionId, '-b', pane.blockId]
 
-async function open(session, previous, graph, request, cwd, socket) {
-  const { node, runId, attempt } = request
-  const title = `${label(graph.name) || 'Run'} · ${runId.slice(0, 8)}`
+async function open(session, previous, run, request, cwd, socket) {
+  const { node, attempt } = request
+  const title = `${label(run.graph.name) || 'Graph'} · Run #${run.runNumber}`
   const name = `${label(node.label) || node.kind} · ${label(node.model)} #${attempt}`
   const command = [
     '--keep-open',
@@ -113,7 +113,7 @@ export async function focusPane(pane, clientId) {
 }
 
 let opening = Promise.resolve()
-export function launch(session, graph, request, route, workspace, previous, save, complete) {
+export function launch(session, run, request, route, workspace, previous, save, complete) {
   const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
   const socket = join(dir, 'runner')
   let channel,
@@ -186,7 +186,7 @@ export function launch(session, graph, request, route, workspace, previous, save
     opening = opening
       .then(async () => {
         if (done) return
-        pane = await open(session, previous(), graph, request, workspace.cwd, socket)
+        pane = await open(session, previous(), run, request, workspace.cwd, socket)
         if (done) {
           await rex('block', 'close', '-s', pane.sessionId, pane.blockId).catch(() => {})
           return

@@ -56,6 +56,8 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | POST `/api/runs/:id/steps/:nodeId/:attempt/focus` | `{clientId}` with same-origin `Origin` | Select the stored pane in a connected Rex app |
 | POST `/api/runs/:id` | `{action,nodeId?,attempt?,output?}` | Updated run |
 
+Each graph counts runs from `runNumber: 1` in creation order across all graph versions. Retries and branch reruns keep their number. Use the run's `id` for API calls.
+
 Example creation body:
 
 ```json

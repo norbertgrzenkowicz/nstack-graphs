@@ -72,7 +72,7 @@ const components = {
   ),
 }
 
-export const Markdown = memo(function Markdown({ text }) {
+const Markdown = memo(function Markdown({ text }) {
   return (
     <div className="session-markdown">
       <ReactMarkdown skipHtml remarkPlugins={[remarkGfm]} components={components}>
@@ -273,10 +273,14 @@ function Rex({ archive, path }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clientId }),
       })
-      if (!response.ok) throw Error()
+      if (!response.ok) {
+        const { error } = await response.json()
+        setState(error || 'Couldn’t open pane')
+        return
+      }
       setState('')
     } catch {
-      setState('failed')
+      setState('Couldn’t open pane')
     }
   }
   return (
@@ -285,7 +289,10 @@ function Rex({ archive, path }) {
         <select
           aria-label="Rex client"
           value={clientId}
-          onChange={(event) => setClient(event.target.value)}
+          onChange={(event) => {
+            setState('')
+            setClient(event.target.value)
+          }}
         >
           {clients.map((c) => (
             <option value={c.id} key={c.id}>
@@ -298,7 +305,7 @@ function Rex({ archive, path }) {
         <ArrowUpRight />
         Open in Rex
       </button>
-      {state === 'failed' && <span role="alert">Couldn’t open pane</span>}
+      {state && state !== 'opening' && <span role="alert">{state}</span>}
     </>
   )
 }
@@ -307,7 +314,7 @@ const tabs = ['result', 'terminal', 'changes']
 
 function Attempt({ path, step, tab, setTab, id }) {
   const archive = useArchive(path, step.status === 'running')
-  const [follow, setFollow] = useState(true)
+  const [follow, setFollow] = useState(false)
   const [query, setQuery] = useState(null)
   const filter = query?.trim().toLowerCase()
   const loading = path && !archive
@@ -526,6 +533,7 @@ export default function Session({ run, nodeId, close, initialTab = 'result' }) {
     >
       <header {...drag(false)}>
         <h2 id={`${id}-title`} title={label}>
+          <span className="session-run">Run #{run.runNumber} · </span>
           {label}
         </h2>
         <i data-status={step.status} />

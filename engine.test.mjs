@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createEngine, replay } from './engine.mjs'
@@ -48,6 +49,28 @@ function graph(nodes, edges = []) {
     edges: edges.map(([source, target]) => ({ source, target })),
   }
 }
+
+test('run numbers span versions and survive migration, restarts and other graphs', (t) => {
+  const { dir, open } = fixture(t)
+  const engine = open()
+  const g = graph([['a', 'note', 'done']])
+  const first = engine.start(g, 'first')
+  assert.equal(first.runNumber, 1)
+  assert.equal(engine.start({ ...g, id: 'other' }, 'another').runNumber, 1)
+  assert.equal(engine.start({ ...g, version: 2 }, 'second').runNumber, 2)
+  engine.close()
+  const db = new DatabaseSync(join(dir, 'runs.sqlite'))
+  db.exec(`DROP INDEX runs_by_number; UPDATE runs SET data=json_remove(data,'$.runNumber')`)
+  db.close()
+  const reopened = open()
+  assert.equal(reopened.action(first.id, { action: 'restart', nodeId: 'a' }).runNumber, 1)
+  assert.equal(open().start(g, 'third').runNumber, 3)
+  assert.deepEqual(
+    reopened.list(g.id).map((r) => r.runNumber),
+    [3, 2, 1],
+  )
+  assert.equal(reopened.list('other')[0].runNumber, 1)
+})
 
 test('parallel branches, durable decisions, gate retry, snapshot and replay', (t) => {
   const { open } = fixture(t)

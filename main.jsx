@@ -8,7 +8,6 @@ import {
   Workflow,
   Play,
   History,
-  Copy,
   Trash2,
   X,
   Save,
@@ -412,7 +411,13 @@ function App() {
     }
   }
   if (!graph) return <p>{error || 'Opening graphs…'}</p>
-  const running = panel === 'runs'
+  const running = panel?.startsWith('run')
+  async function openRuns(next) {
+    if (next === 'run-new' && !(await save())) return
+    pick(null)
+    onRun(null)
+    show(next)
+  }
   function openStep(id, tab) {
     if (!running) return select(id)
     if (!id || !run?.steps[id]?.attempts) return
@@ -482,7 +487,6 @@ function App() {
               </details>
             )}
             <div className="foot">
-              <Tool title="Duplicate graph" icon={Copy} onClick={() => dialog('Duplicate')} />
               <button
                 onClick={async () => {
                   try {
@@ -524,18 +528,25 @@ function App() {
             <span>{dirty ? 'Save' : 'Saved'}</span>
           </button>
           <button
-            className="play"
+            className="run-history"
+            aria-label="Runs"
+            aria-expanded={panel === 'runs'}
             disabled={busy}
-            onClick={async () => {
-              if (running) select(null)
-              else if (await save()) {
-                pick(null)
-                show('runs')
-              }
-            }}
+            onClick={() => openRuns('runs')}
+          >
+            <History size={16} />
+            <span>Runs</span>
+          </button>
+          <button
+            className="play"
+            aria-label="Start a run"
+            title="Start a run"
+            aria-expanded={panel === 'run-new'}
+            disabled={busy || !graph.nodes.length || graph.archived}
+            onClick={() => openRuns('run-new')}
           >
             <Play size={14} fill="currentColor" />
-            Runs
+            <span>Start a run</span>
           </button>
         </div>
         <div className="work">
@@ -614,7 +625,7 @@ function App() {
           </div>
           {viewer && run && <Session {...viewer} run={run} close={() => inspect(null)} />}
           {panel && (
-            <div className="drawer" key={selected || panel}>
+            <div className="drawer" key={running ? 'runs' : selected || panel}>
               {panel === 'append' && (
                 <section className="inspect">
                   <header>
@@ -636,7 +647,15 @@ function App() {
                 </section>
               )}
               {running ? (
-                <Runs graph={graph} onRun={onRun} openStep={openStep} close={() => select(null)} />
+                <Runs
+                  graph={graph}
+                  onRun={onRun}
+                  openStep={openStep}
+                  close={() => select(null)}
+                  creating={panel === 'run-new'}
+                  id={panel.startsWith('run:') ? panel.slice(4) : null}
+                  setId={(id) => show(id ? `run:${id}` : 'runs')}
+                />
               ) : panel === 'history' ? (
                 <section className="inspect">
                   <header>

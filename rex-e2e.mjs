@@ -39,6 +39,7 @@ writeFileSync(
 const fs = require('node:fs')
 const {node,attempt,task}=JSON.parse(fs.readFileSync(0,'utf8'))
 console.error('\\x1b[32mReading project\\x1b[0m')
+for(let line=1;line<=120;line++)console.error('Progress '+line)
 if(node.kind==='review'){
   console.log(JSON.stringify({passed:fs.existsSync('a') && fs.existsSync('b') && process.env.NSTACK_READ_ONLY==='1',output:'Both files present'}))
 }else{
@@ -106,7 +107,7 @@ try {
   const tab = (name) => page.getByRole('tab', { name, exact: true }).click()
   await page.goto(origin)
   await page.getByText('Pane test', { exact: true }).first().click()
-  await click('Runs')
+  await click('Start a run')
   await page.getByRole('combobox', { name: 'Project' }).selectOption('demo')
   await page.getByLabel('Task', { exact: true }).fill('release')
   await click('Start run')
@@ -122,6 +123,18 @@ try {
   const live = await api(attempt)
   assert.ok(live.live && live.pane)
   assert.match(live.vt, /\x1b\[/)
+  const screen = page.locator('.session-screen')
+  const follow = page.getByRole('button', { name: 'Follow' })
+  await page.waitForFunction(() => {
+    const view = document.querySelector('.session-screen')
+    return view && view.scrollHeight > view.clientHeight
+  })
+  assert.equal(await screen.evaluate((el) => el.scrollTop), 0)
+  await follow.click()
+  await page.waitForFunction(() => {
+    const view = document.querySelector('.session-screen')
+    return view.scrollTop > 0 && view.scrollTop + view.clientHeight >= view.scrollHeight - 1
+  })
   await click('Close session')
   writeFileSync(join(dir, 'release'), '')
   await page.waitForSelector('.runs-block [data-status="passed"]')
@@ -135,6 +148,7 @@ try {
   await page.getByText('+new content 1', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   await page.locator('.runs-step .runs-row').first().click()
+  assert.doesNotMatch(await page.locator('.runs-inspect').innerText(), /Result|Done 1/)
   await click('Rerun branch')
   await page.waitForSelector('.runs-block [data-status="running"]')
   await page.waitForSelector('.runs-block [data-status="passed"]')
@@ -143,6 +157,8 @@ try {
   await page.getByLabel('Attempt', { exact: true }).selectOption('1')
   await page.getByRole('heading', { name: 'Done 1' }).waitFor()
   const other = await api(`graphs/${g.id}/runs`, { task: 'cancel', project: 'demo' })
+  assert.equal(await page.locator('.session header h2').innerText(), 'Run #1 · a')
+  assert.equal(other.runNumber, 2)
   const otherPath = `runs/${other.id}/steps/a/1`
   const secondPage = await browser.newPage({
     viewport: { width: 390, height: 830 },
@@ -153,6 +169,7 @@ try {
   await secondPage.goto(origin)
   await secondPage.getByRole('button', { name: 'Runs', exact: true }).click()
   await secondPage.locator('.runs-row').filter({ hasText: 'cancel' }).first().click()
+  await secondPage.getByRole('heading', { name: 'Run #2' }).waitFor()
   await secondPage.locator('.runs-step .runs-row').first().click()
   await secondPage.getByRole('button', { name: 'Open session' }).click()
   await secondPage
@@ -184,6 +201,8 @@ try {
   await page.setViewportSize({ width: 390, height: 830 })
   await tab('Terminal')
   await page.waitForSelector('.session canvas')
+  assert.equal(await follow.getAttribute('aria-pressed'), 'false')
+  assert.equal(await screen.evaluate((el) => el.scrollTop), 0)
   await click('Search terminal')
   await page.getByLabel('Filter terminal lines').fill('reading')
   assert.equal(await page.locator('.session-logs').innerText(), 'Reading project')
