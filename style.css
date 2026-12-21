@@ -570,8 +570,22 @@ form input {
   height: 18px;
   flex: none;
 }
-.harness-icon.opencode {
+.harness-icon.opencode,
+.harness-icon.grokbot {
   filter: invert(1);
+}
+.harness label:has(.grokbot) {
+  grid-column: 1 / -1;
+}
+.harness label small {
+  margin-left: auto;
+  color: #b6b6bf;
+  font-size: 12px;
+}
+.handoff-info {
+  color: #b6b6bf;
+  font-size: 13px;
+  line-height: 1.5;
 }
 small .harness-icon {
   width: 14px;

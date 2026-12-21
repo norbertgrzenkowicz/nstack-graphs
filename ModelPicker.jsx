@@ -4,13 +4,16 @@ import claude from '@lobehub/icons-static-svg/icons/claudecode-color.svg'
 import codex from '@lobehub/icons-static-svg/icons/codex-color.svg'
 import opencode from '@lobehub/icons-static-svg/icons/opencode.svg'
 import agy from '@lobehub/icons-static-svg/icons/antigravity-color.svg'
+import grokbot from '@lobehub/icons-static-svg/icons/grokbot.svg'
+import { external, grokBot } from './harness.mjs'
 
-const icons = { claude, codex, opencode, agy }
+const icons = { claude, codex, opencode, agy, grokbot }
 export const names = {
   claude: 'Claude Code',
   codex: 'Codex',
   opencode: 'OpenCode',
   agy: 'Antigravity',
+  grokbot: grokBot.model,
 }
 const Catalog = createContext(null)
 
@@ -24,8 +27,10 @@ export function useSelection(node) {
   return !node.harness && aliases && Object.hasOwn(aliases, node.model) ? aliases[node.model] : node
 }
 
-export function attemptRoute(node, step) {
-  return step.backup ? node.backups[step.backup - 1] : node
+function initialRoute(harness) {
+  return harness === grokBot.harness
+    ? { ...grokBot, effort: undefined }
+    : { harness, model: '', effort: undefined }
 }
 
 export function HarnessIcon({ id }) {
@@ -156,25 +161,38 @@ function Choices({ selection, patch, children }) {
   )
 }
 
-function Harness({ id, enabled, patch, children }) {
+function HandoffInfo() {
+  return (
+    <small className="handoff-info">
+      External browser step. When it’s ready, copy the handoff from Runs to Grok Bot. The step waits
+      for evidence via MCP or here.
+    </small>
+  )
+}
+
+function Harness({ id, enabled, patch, children, last = true }) {
   const group = useId()
   return (
     <fieldset className="harness">
       <legend>Harness</legend>
-      {Object.entries(names).map(([key, name]) => (
-        <label key={key} title={enabled.includes(key) ? name : 'Not enabled on this runner'}>
-          <input
-            type="radio"
-            name={group}
-            value={key}
-            checked={id === key}
-            disabled={!enabled.includes(key)}
-            onChange={() => patch({ harness: key, model: '', effort: undefined })}
-          />
-          <HarnessIcon id={key} />
-          {name}
-        </label>
-      ))}
+      {Object.entries(names).map(
+        ([key, name]) =>
+          (last || key !== grokBot.harness) && (
+            <label key={key} title={enabled.includes(key) ? name : 'Not enabled on this runner'}>
+              <input
+                type="radio"
+                name={group}
+                value={key}
+                checked={id === key}
+                disabled={!enabled.includes(key)}
+                onChange={() => patch(initialRoute(key))}
+              />
+              <HarnessIcon id={key} />
+              {name}
+              {key === grokBot.harness && <small aria-hidden="true">External</small>}
+            </label>
+          ),
+      )}
       {children}
     </fieldset>
   )
@@ -223,7 +241,7 @@ function Backups({ primary, backups = [], enabled, patch }) {
                   </small>
                 </span>
               </button>
-              {i > 0 && (
+              {i > 0 && !external(route) && (
                 <button aria-label={`Move backup ${i + 1} up`} onClick={() => move(i)}>
                   <ArrowUp size={15} />
                 </button>
@@ -234,24 +252,36 @@ function Backups({ primary, backups = [], enabled, patch }) {
             </div>
             {open && (
               <>
-                <Harness enabled={enabled} id={route.harness} patch={update} />
-                <Choices key={route.harness} selection={route} patch={update} />
+                <Harness
+                  enabled={enabled}
+                  id={route.harness}
+                  patch={update}
+                  last={i === backups.length - 1}
+                />
+                {external(route) ? (
+                  <HandoffInfo />
+                ) : (
+                  <Choices key={route.harness} selection={route} patch={update} />
+                )}
               </>
             )}
           </section>
         )
       })}
-      {spare && backups.length < 3 && primary.model && backups.every((b) => b.model) && (
-        <button
-          className="add-backup"
-          onClick={() => {
-            expand(backups.length)
-            save([...backups, { harness: spare, model: '' }])
-          }}
-        >
-          <Plus size={15} /> Add backup
-        </button>
-      )}
+      {spare &&
+        backups.length < 3 &&
+        primary.model &&
+        backups.every((b) => b.model && !external(b)) && (
+          <button
+            className="add-backup"
+            onClick={() => {
+              expand(backups.length)
+              save([...backups, initialRoute(spare)])
+            }}
+          >
+            <Plus size={15} /> Add backup
+          </button>
+        )}
     </div>
   )
 }
@@ -267,12 +297,18 @@ export default function ModelPicker({ node, patch }) {
     patch({ harness: undefined, model, effort: undefined, backups: undefined })
   return (
     <>
-      <Harness id={id} enabled={enabled} patch={patch}>
+      <Harness
+        id={id}
+        enabled={enabled}
+        patch={(route) => patch(external(route) ? { ...route, backups: undefined } : route)}
+      >
         <button type="button" className="manual" aria-pressed={!id} onClick={() => reset()}>
           {other.length ? 'Other workers / manual' : 'Manual'}
         </button>
       </Harness>
-      {id ? (
+      {external(selection) ? (
+        <HandoffInfo />
+      ) : id ? (
         <Choices key={id} selection={selection} patch={patch}>
           {(primary) => (
             <Backups primary={primary} backups={node.backups} enabled={enabled} patch={patch} />

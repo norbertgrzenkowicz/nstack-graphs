@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { seeds } from './seeds.mjs'
 import { harnesses } from './models.mjs'
+import { external, grokBot } from './harness.mjs'
 
 export const identifier = z
   .string()
@@ -74,6 +75,12 @@ export function validate(graph) {
       fail(400, 'Effort and backups require a harness')
     if (n.harness && ['approval', 'note'].includes(n.kind))
       fail(400, 'This step does not use a harness')
+    const choices = [n, ...(n.backups ?? [])]
+    if (choices.slice(0, -1).some(external))
+      fail(400, 'Grok Bot must be the last harness. It waits for external evidence.')
+    const last = choices.at(-1)
+    if (external(last) && (last.model !== grokBot.model || last.effort))
+      fail(400, 'Grok Bot requires model "Grok Bot" and no effort.')
     if (n.skills && ['approval', 'note'].includes(n.kind))
       fail(400, 'This step does not use skills')
     const pins = n.skills?.pins ?? []

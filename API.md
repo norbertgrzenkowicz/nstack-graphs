@@ -97,6 +97,8 @@ For an explicit harness, set `harness` to `claude`, `codex`, `opencode` or `agy`
 
 An attempt on a backup has a one-based `backup` index in its step and events. Without `harness`, `model` remains a configured worker name or manual handoff.
 
+For Grok Bot use `"harness":"grokbot","model":"Grok Bot"` without `effort`. The model catalog marks it `external`. Use it alone or as the last backup for an agent, review or prose test. It waits for evidence without launching a process. It cannot replace a human approval or a built-in check.
+
 `norbMode` defaults to `true` on creation. Older snapshots without this field inherit Off. Omit a node's `skills` to inherit the workflow default, or set one of:
 
 ```jsonl
@@ -105,7 +107,7 @@ An attempt on a backup has a one-based `backup` index in its step and events. Wi
 {"mode":"off"}
 ```
 
-Use up to eight distinct catalog IDs. Auto accepts zero pins. Pinned mode requires at least one to run. Missing pins prevent execution. Notes and approvals reject skill settings. Built-in tests ignore them. Previewing a project may fetch its Git or folder snapshot. It starts no workers. The run freezes `skillPlan[nodeId]` with `mode`, `items` containing `id`, `reason`, `digest`, and an optional `warning`. Instructions stay out of API responses.
+Use up to eight distinct catalog IDs. Auto accepts zero pins. Pinned mode requires at least one to run. Missing pins prevent execution. Notes and approvals reject skill settings. Built-in tests ignore them. Previewing a project may fetch its Git or folder snapshot. It starts no workers. The run freezes `skillPlan[nodeId]` with `mode`, `items` containing `id`, `reason`, `digest`, and an optional `warning`. Skill bodies are omitted from previews and run records. The external worker receives them through `grokbot_handoff`.
 
 Snapshots live in `graphs/<id>/<version>.json` under the data directory.
 Each save links a complete file into the next unused version. On 409, fetch
@@ -143,7 +145,10 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 | `history` | `{id}` |
 | `projects` | `{}` returns live project IDs and configured aliases |
 | `graph_execute`, `execute` | `{id,task,version?,project?}` starts only if the optional version matches the current graph |
+| `grokbot_handoff` | `{runId,nodeId,attempt}` reads the task, step prompt, direct inputs and selected skill bodies for a currently waiting Grok Bot attempt. Returns an error for stale attempts or other nodes. |
 | `actions` | `{runId}` reads a run. Add `action`, `nodeId`, `attempt` and `output` as for HTTP to update it. |
 
 For `pass` or `fail`, send the reviewed `steps[nodeId].attempts` as `attempt`.
 On 409, review the new evidence before deciding again.
+
+The handoff is a read, not a reservation. Report the result with `actions` using the same `runId`, `nodeId` and `attempt`, plus `action` and nonblank `output`. The MCP server grants its normal graph access to connected clients. The copied instruction contains no credential and does not grant access.

@@ -2,9 +2,10 @@ import { execFile, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { grokBot } from './harness.mjs'
 
 export const modelWorker = fileURLToPath(new URL('./model-worker.mjs', import.meta.url))
-export const harnesses = ['claude', 'codex', 'opencode', 'agy']
+export const harnesses = ['claude', 'codex', 'opencode', 'agy', grokBot.harness]
 const exec = promisify(execFile)
 const limits = { timeout: 10000, maxBuffer: 8 * 1024 * 1024 }
 
@@ -137,8 +138,8 @@ export function legacyModel(value) {
 }
 
 export function createModels(workers) {
-  const enabled = harnesses.filter((id) =>
-    (process.env.NSTACK_HARNESSES || '').split(',').includes(id),
+  const enabled = harnesses.filter(
+    (id) => id === grokBot.harness || (process.env.NSTACK_HARNESSES || '').split(',').includes(id),
   )
   const configured = JSON.parse(process.env.NSTACK_MODELS || '{}')
   const aliases = Object.create(null)
@@ -151,6 +152,11 @@ export function createModels(workers) {
   const cache = new Map()
   function list(id) {
     if (!enabled.includes(id)) throw Error('Harness is not enabled on this runner.')
+    if (id === grokBot.harness)
+      return {
+        external: true,
+        models: [{ id: grokBot.model, name: grokBot.model, default: true, efforts: [] }],
+      }
     const entry = cache.get(id)
     if (entry?.expires > Date.now()) return entry.pending
     const pending = { claude, codex, opencode, agy }
@@ -178,5 +184,9 @@ export function createModels(workers) {
     )
       throw Error(`Unsupported effort for ${node.model}.`)
   }
-  return { info: { enabled, aliases, workers: [...workers.keys()] }, list, check }
+  return {
+    info: { enabled, external: [grokBot.harness], aliases, workers: [...workers.keys()] },
+    list,
+    check,
+  }
 }

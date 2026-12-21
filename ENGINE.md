@@ -45,6 +45,7 @@ engine.close()
 - Agents, reviews and prose tests default to manual handoff. Approvals always
   wait for a person. Supply nonblank `output` with `pass` or `fail`.
 - Notes publish their prompt or label immediately.
+- Grok Bot is an external handoff. Its attempt waits for evidence without allocating a worker slot, Rex pane or worktree. It can follow a local provider failure as the final backup. A retry starts at the primary harness.
 - Tests with blank prompts or `nonempty` check each direct input for nonblank
   text. `contains: text` checks for a case-sensitive literal in at least one
   direct input. Root tests use the task. These checks always run locally.

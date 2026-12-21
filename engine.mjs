@@ -3,6 +3,7 @@ import { createRecordings, launch } from './rex.mjs'
 import { createWorkspaces } from './workspaces.mjs'
 import { createModels, modelWorker } from './models.mjs'
 import { builtinTest, createSkills } from './skills.mjs'
+import { attemptRoute, external } from './harness.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -240,14 +241,15 @@ export function createEngine(dir) {
         const ids = [...parents.get(id)]
         if (!ids.every((key) => run.steps[key].status === 'passed')) continue
         const builtin = builtinTest(node)
-        const route = node.harness ? bundled : workers.get(model)
+        const selected = attemptRoute(node, run.steps[id])
+        const route = external(selected) ? null : node.harness ? bundled : workers.get(model)
         const routed = !builtin && ['agent', 'test', 'review'].includes(kind) && route
         if (routed && running >= 8) continue
         const inputs = Object.fromEntries(ids.map((key) => [key, run.steps[key].output]))
         const backup = run.steps[id].backup
         const request = {
           task: run.task,
-          node: backup ? { ...node, effort: undefined, ...node.backups[backup - 1] } : node,
+          node: backup ? { ...node, effort: undefined, ...selected } : node,
           inputs,
           runId: run.id,
           attempt: run.steps[id].attempts + 1,
@@ -410,6 +412,37 @@ export function createEngine(dir) {
   function get(id) {
     return JSON.parse(row(id).data)
   }
+  function grokHandoff(runId, nodeId, attempt) {
+    const run = get(runId)
+    const step = run.steps[nodeId]
+    const node = run.graph.nodes.find((n) => n.id === nodeId)
+    if (
+      !node ||
+      step.status !== 'waiting' ||
+      step.attempts !== attempt ||
+      !external(attemptRoute(node, step))
+    )
+      throw Error('Run has no matching waiting Grok Bot attempt. Refresh before acting.')
+    const inputs = Object.fromEntries(
+      run.graph.edges
+        .filter((e) => e.target === nodeId)
+        .map((e) => [e.source, run.steps[e.source].output]),
+    )
+    const plan = run.skillPlan?.[nodeId]
+    return {
+      runId,
+      nodeId,
+      attempt,
+      task: run.task,
+      label: node.label,
+      kind: node.kind,
+      prompt: node.prompt,
+      inputs,
+      ...(plan?.items.length ? { skills: skills.instructions(plan) } : {}),
+      report:
+        'Call actions with runId, nodeId, attempt, action (pass or fail) and output (evidence or blocker).',
+    }
+  }
   async function cleanup() {
     const finished = db
       .prepare(
@@ -431,6 +464,7 @@ export function createEngine(dir) {
   sweep.unref()
   return {
     models,
+    grokHandoff,
     previewSkills: (graph, task, project, source) =>
       skills.plan(graph, task, workspaces.describe(project, source)),
     projects: () => workspaces.list(),
@@ -440,6 +474,11 @@ export function createEngine(dir) {
       if (!text(task)) throw Error('Task must be non-empty text')
       graph = JSON.parse(JSON.stringify(graph))
       const { parents } = dependencies(graph)
+      for (const node of graph.nodes)
+        if (builtinTest(node) && [node, ...(node.backups ?? [])].some(external))
+          throw Error(
+            `${node.label}: Grok Bot needs test instructions instead of a built-in check.`,
+          )
       const run = replay({
         id: randomUUID(),
         graphId: graph.id,

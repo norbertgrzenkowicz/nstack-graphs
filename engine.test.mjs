@@ -446,6 +446,13 @@ test('fallback preserves negative verdicts, restarts from primary and stops at t
   const exhausted = await settled(engine, engine.start(g, 'test'))
   assert.equal(exhausted.status, 'failed')
   assert.equal(exhausted.steps.a.attempts, 2)
+  g.nodes[0].backups = [{ harness: 'grokbot', model: 'Grok Bot' }]
+  const external = await settled(engine, engine.start(g, 'Browser handoff'))
+  assert.equal(external.steps.a.status, 'waiting')
+  assert.equal(external.steps.a.backup, 1)
+  assert.equal(engine.grokHandoff(external.id, 'a', 2).task, 'Browser handoff')
+  engine.action(external.id, { action: 'cancel' })
+  assert.throws(() => engine.grokHandoff(external.id, 'a', 2), /no matching/)
   const cancelled = engine.start(g, 'test')
   engine.action(cancelled.id, { action: 'cancel' })
   await delay(20)

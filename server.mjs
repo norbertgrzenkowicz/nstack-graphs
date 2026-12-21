@@ -213,6 +213,12 @@ function mcp(store, runs) {
     (a) => store.update(a.id, { ...store.read(a.id), ...a }),
   )
   tool('history', 'Read snapshots newest first.', { id: identifier }, (a) => store.history(a.id))
+  tool(
+    'grokbot_handoff',
+    'Fetch the task, instructions, direct inputs and selected skill bodies for one waiting Grok Bot attempt. Report evidence through actions. No automatic dispatch.',
+    { runId: identifier, nodeId: identifier, attempt: revision },
+    ({ runId, nodeId, attempt }) => runs.grokHandoff(runId, nodeId, attempt),
+  )
   for (const name of ['graph_execute', 'execute']) {
     tool(
       name,
@@ -237,6 +243,8 @@ export function createApp(
   const engine = createEngine(dir)
   const projects = createProjects(dir, engine.projects)
   const runs = {
+    grokHandoff: (runId, nodeId, attempt) =>
+      runCommand(() => engine.grokHandoff(runId, nodeId, attempt)),
     async models(harness) {
       if (!harness) return engine.models.info
       try {

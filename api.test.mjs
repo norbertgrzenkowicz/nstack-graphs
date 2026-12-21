@@ -167,6 +167,7 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
     'create',
     'execute',
     'graph_execute',
+    'grokbot_handoff',
     'history',
     'list',
     'models',
@@ -202,6 +203,70 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
   assert.deepEqual(await api(`graphs/${id}/runs`), [run])
   const next = await api(`graphs/${id}/runs`, { task: 'Review again', version: 2 }, 201)
   assert.equal((await call('actions', { runId: next.id, action: 'cancel' })).status, 'cancelled')
+})
+
+test('Grok Bot receives only a ready external attempt after human approval and reports evidence over MCP', async (t) => {
+  const { api, url, dir } = await serve(t)
+  const { call, denied } = await connectMcp(t, url)
+  const old = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (old) process.env.NSTACK_SKILLS_DIR = old
+    else delete process.env.NSTACK_SKILLS_DIR
+  })
+  installSkills(dir)
+  const catalog = await call('models', { harness: 'grokbot' })
+  assert.deepEqual(catalog, await api('models/grokbot'))
+  assert.ok(catalog.external)
+  const bot = {
+    ...draft.nodes[0],
+    id: 'web',
+    kind: 'agent',
+    label: 'Check build',
+    harness: 'grokbot',
+    model: catalog.models[0].id,
+    prompt: 'Verify the build in App Store Connect',
+    skills: { mode: 'pinned', pins: ['audit'] },
+  }
+  for (const change of [
+    { effort: 'high' },
+    { model: 'invented' },
+    { backups: [{ harness: 'codex', model: 'test' }] },
+  ])
+    await api('graphs', { ...draft, nodes: [{ ...bot, ...change }] }, 400)
+  const g = await call('create', {
+    ...draft,
+    nodes: [...draft.nodes, bot],
+    edges: [{ id: 'gate', label: '', source: 'check', target: 'web' }],
+  })
+  const { id: runId } = await call('execute', { id: g.id, task: 'Check build 31' })
+  const request = { runId, nodeId: 'web', attempt: 1 }
+  await denied('grokbot_handoff', request, /no matching/)
+  const approval = {
+    nodeId: 'check',
+    action: 'pass',
+    attempt: 1,
+    output: 'Approved read-only check',
+  }
+  await denied('actions', { runId, ...approval }, /web UI/)
+  const waiting = await api(`runs/${runId}`, approval)
+  assert.equal(waiting.steps.web.status, 'waiting')
+  const handoff = await call('grokbot_handoff', request)
+  assert.equal(handoff.prompt, bot.prompt)
+  assert.equal(handoff.inputs.check, approval.output)
+  assert.match(handoff.skills[0].body, /Private audit instructions/)
+  assert.equal((await api(`runs/${runId}/steps/web/1`)).available, false)
+  await call('actions', { ...request, action: 'fail', output: 'Login needed' })
+  await call('actions', { runId, nodeId: 'web', action: 'retry' })
+  await denied('grokbot_handoff', request, /no matching/)
+  await denied('actions', { ...request, action: 'pass', output: 'Old result' }, /attempt changed/)
+  const done = await call('actions', {
+    ...request,
+    attempt: 2,
+    action: 'pass',
+    output: 'Build 31 confirmed',
+  })
+  assert.equal(done.status, 'passed')
+  await denied('grokbot_handoff', { ...request, attempt: 2 }, /no matching/)
 })
 
 test('NORB mode previews drafts, honors MCP overrides and records the same plan over HTTP', async (t) => {

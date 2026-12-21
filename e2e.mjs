@@ -32,6 +32,7 @@ try {
       viewport: { width, height: 830 },
       hasTouch: width < 500,
       isMobile: width < 500,
+      permissions: ['clipboard-read', 'clipboard-write'],
     })
     const click = (name) => page.getByRole('button', { name, exact: true }).click()
     page.setDefaultTimeout(4000)
@@ -61,7 +62,7 @@ try {
         .evaluateAll(
           (images) => images.filter((i) => i.closest('.harness') && i.naturalWidth > 0).length,
         ),
-      4,
+      5,
     )
     await click('Add backup')
     const backup = (n) => page.getByRole('region', { name: `Backup ${n}` })
@@ -91,6 +92,28 @@ try {
     await field('Model', backup(1)).selectOption('gemini')
     assert.equal(await field('Effort', backup(1)).inputValue(), 'low')
     await click('Remove backup 1')
+    await click('Runs')
+    await page.getByText('No runs yet.').waitFor()
+    await click('Close runs')
+    await page.locator('.caption[title="New step"]').click()
+    await page.getByRole('radio', { name: 'Grok Bot' }).check()
+    assert.equal(await field('Model').count(), 0)
+    assert.equal(await field('Effort').count(), 0)
+    await click('Start a run')
+    await page.getByLabel('Task', { exact: true }).fill('External check')
+    await click('Start run')
+    await click('Copy Grok Bot handoff')
+    await page.getByRole('button', { name: 'Copied' }).waitFor()
+    assert.match(
+      await page.evaluate(() => navigator.clipboard.readText()),
+      /grokbot_handoff.*"attempt":1/,
+    )
+    await page.getByLabel('Evidence', { exact: true }).fill('Site checked')
+    await click('Pass')
+    await page.waitForSelector('.runs-block [data-status="passed"]')
+    await click('Close runs')
+    await page.locator('.caption[title="New step"]').click()
+    assert.ok(await page.getByRole('radio', { name: 'Grok Bot' }).isChecked())
     await page.getByLabel('Label', { exact: true }).fill('Evidence')
     await page.getByLabel('Type', { exact: true }).selectOption('note')
     await page.getByLabel('Notes').fill('verified')
@@ -106,7 +129,7 @@ try {
     const folder = join(dir, 'Projects', `Project ${width}`)
     mkdirSync(folder)
     await click('Runs')
-    await page.getByText('No runs yet.').waitFor()
+    await page.locator('.runs-list .runs-row').filter({ hasText: 'External check' }).waitFor()
     assert.equal(await page.locator('.runs form').count(), 0)
     await click('Start a run')
     assert.equal(await page.locator('.runs-list').count(), 0)

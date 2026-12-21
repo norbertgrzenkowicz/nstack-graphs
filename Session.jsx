@@ -1,7 +1,8 @@
 import React, { memo, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
-import { attemptRoute, names } from './ModelPicker'
+import { names } from './ModelPicker'
+import { attemptRoute } from './harness.mjs'
 import { SkillPlan } from './Skills'
 import remarkGfm from 'remark-gfm'
 import {
@@ -18,7 +19,7 @@ import {
 import wasmUrl from 'ghostty-web/ghostty-vt.wasm?url'
 import './session.css'
 
-function CopyText({ getText, label = 'Copy' }) {
+export function CopyText({ getText, label = 'Copy', showLabel = label === 'Copy' }) {
   const [message, setMessage] = useState('')
   useEffect(() => {
     if (!message) return
@@ -41,7 +42,7 @@ function CopyText({ getText, label = 'Copy' }) {
       aria-label={message || label}
       title={message || label}
     >
-      {message === 'Copied' ? <Check /> : <Copy />} {label === 'Copy' && (message || label)}
+      {message === 'Copied' ? <Check /> : <Copy />} {showLabel && (message || label)}
     </button>
   )
 }

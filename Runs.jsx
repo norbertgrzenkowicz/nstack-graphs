@@ -19,7 +19,9 @@ import {
 import './runs.css'
 import { RunSkills, SkillPlan } from './Skills'
 import { kindLabel } from './Canvas'
-import { attemptRoute, HarnessIcon, names } from './ModelPicker'
+import { HarnessIcon, names } from './ModelPicker'
+import { attemptRoute, external } from './harness.mjs'
+import { CopyText } from './Session'
 
 async function request(path, options) {
   const response = await fetch(path, options)
@@ -69,7 +71,19 @@ function replay(run, count) {
   return { ...run, steps, events, status, updatedAt: events.at(-1)?.at ?? run.createdAt }
 }
 
-function Step({ node, step, plan, open, toggle, busy, act, readOnly, canRestart, openStep }) {
+function Step({
+  runId,
+  node,
+  step,
+  plan,
+  open,
+  toggle,
+  busy,
+  act,
+  readOnly,
+  canRestart,
+  openStep,
+}) {
   const [output, setOutput] = useState('')
   const route = attemptRoute(node, step)
   return (
@@ -86,7 +100,7 @@ function Step({ node, step, plan, open, toggle, busy, act, readOnly, canRestart,
             {[
               step.backup && `Backup ${step.backup}`,
               names[route.harness] || kindLabel(node.kind),
-              route.model,
+              external(route) ? 'External' : route.model,
               route.effort,
               step.attempts > 0 && `Attempt ${step.attempts}`,
             ]
@@ -112,6 +126,21 @@ function Step({ node, step, plan, open, toggle, busy, act, readOnly, canRestart,
           )}
           {!readOnly && step.status === 'waiting' && (
             <>
+              {external(route) && (
+                <>
+                  <small>
+                    Send this handoff to Grok Bot. It can report through MCP, or you can paste its
+                    evidence below.
+                  </small>
+                  <CopyText
+                    label="Copy Grok Bot handoff"
+                    showLabel
+                    getText={() =>
+                      `Use nstack-graphs MCP at ${location.origin}/mcp. Call grokbot_handoff with ${JSON.stringify({ runId, nodeId: node.id, attempt: step.attempts })}. Only perform the returned step within its approved scope. Stop if the attempt is stale or the scope is unclear. Report evidence or blockers through actions for the same attempt.`
+                    }
+                  />
+                </>
+              )}
               <label>
                 Evidence
                 <textarea
@@ -298,6 +327,7 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
           return (
             <Step
               key={`${node.id}:${run.steps[node.id].attempts}:${run.steps[node.id].status}`}
+              runId={run.id}
               node={node}
               plan={run.skillPlan?.[node.id]}
               openStep={openStep}

@@ -24,7 +24,8 @@ import {
   Redo2,
 } from 'lucide-react'
 import dagre from '@dagrejs/dagre'
-import { attemptRoute, HarnessIcon, useSelection } from './ModelPicker'
+import { HarnessIcon, useSelection } from './ModelPicker'
+import { attemptRoute } from './harness.mjs'
 
 export const kinds = {
   agent: SquareTerminal,

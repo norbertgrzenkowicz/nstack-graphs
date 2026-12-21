@@ -69,6 +69,10 @@ export NSTACK_WORKSPACE_ROOT="$HOME/.local/share/nstack-graphs/workspaces"
 
 Select **Claude Code**, **Codex**, **OpenCode** or **Antigravity** on an agent, review or prose test. The picker reads models and effort levels from that CLI on the runner. Lists are cached for one minute. **Default** uses the CLI setting.
 
+**Grok Bot** is an external browser harness. Select it as the primary or final backup. No local CLI, model, effort or environment setting is required. When the step reaches **Waiting**, open **Runs → Copy Grok Bot handoff** and send the copied instruction to Grok Bot with nstack-graphs MCP connected. Grok Bot fetches that attempt and reports evidence via MCP. You can also paste its report and select **Pass** or **Fail**. The runner does not wake the bot automatically.
+
+For App Store Connect, put **Human approval** before the browser step. State the app ID, build and exact allowed action. Ask for the resulting state and submission ID, or a blocker if login or a decision is needed. Keep binary uploads on the Mac.
+
 Choose **Add backup** to add up to three alternatives to a step. Set the model and effort for each. The runner tries them in order if a harness is signed out, lacks model access, times out or returns a provider error. A negative review or test verdict stops the step. **Open session → Attempt** shows each outcome. **Retry** starts with the primary again.
 
 Existing model names remain routing keys. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
