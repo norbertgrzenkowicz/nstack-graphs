@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -186,6 +196,32 @@ test('model tests build the dependency snapshot without publishing outputs to re
   assert.equal(existsSync(join(review.cwd, 'var')), false)
   assert.equal(read(root, 'tracked'), 'original\n')
 })
+
+for (const success of [true, false]) {
+  test(`cleanup removes read-only build caches without following links (success=${success})`, (t) => {
+    const { dir, run, ws } = fixture(t)
+    const request = { node: { id: 'verify', kind: 'test', harness: 'opencode' }, attempt: 1 }
+    const { testCwd } = ws.prepare(run, request)
+    const cache = join(testCwd, 'var/cache')
+    const outside = join(dir, 'outside')
+    mkdirSync(cache, { recursive: true })
+    mkdirSync(outside)
+    write(cache, 'result', 'proof')
+    write(outside, 'keep', 'untouched')
+    symlinkSync(outside, join(cache, 'link'))
+    chmodSync(outside, 0o555)
+    chmodSync(cache, 0o555)
+    try {
+      assert.equal(ws.finish(run, request, success).diff, '')
+      assert.ok(!existsSync(testCwd))
+      assert.equal(statSync(outside).mode & 0o777, 0o555)
+      assert.equal(read(outside, 'keep'), 'untouched')
+    } finally {
+      chmodSync(outside, 0o755)
+      if (existsSync(cache)) chmodSync(cache, 0o755)
+    }
+  })
+}
 
 test('a passing test cannot replace tracked inputs in its disposable checkout', (t) => {
   const { run, ws } = fixture(t)

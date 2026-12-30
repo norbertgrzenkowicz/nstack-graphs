@@ -1,6 +1,19 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, unlinkSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fchmodSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -101,6 +114,29 @@ function capture(cwd, start, file) {
     )
   } finally {
     if (existsSync(index)) unlinkSync(index)
+  }
+}
+
+function restoreBuildAccess(dir) {
+  const fd = openSync(dir, constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const { mode } = fstatSync(fd)
+    if ((mode & 0o700) !== 0o700) fchmodSync(fd, mode | 0o700)
+  } finally {
+    closeSync(fd)
+  }
+  for (const entry of readdirSync(dir, { withFileTypes: true }))
+    if (entry.isDirectory()) restoreBuildAccess(join(dir, entry.name))
+}
+
+function removeBuild(dir) {
+  const options = { recursive: true, force: true }
+  try {
+    rmSync(dir, options)
+  } catch (error) {
+    if (error.code !== 'EACCES') throw error
+    restoreBuildAccess(dir)
+    rmSync(dir, options)
   }
 }
 
@@ -225,7 +261,7 @@ export function createWorkspaces(dir, db) {
       if (verify && git(cwd, [`--work-tree=${testCwd}`, 'diff', '--name-only', start, '--']))
         throw Error('Test worker changed tracked files')
     } finally {
-      rmSync(testCwd, { recursive: true, force: true })
+      removeBuild(testCwd)
       delete record.testCwd
       update.run(JSON.stringify(record), run.id, name)
     }
