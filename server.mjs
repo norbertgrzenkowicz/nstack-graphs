@@ -10,6 +10,7 @@ import { focusPane } from './rex.mjs'
 import { createStore, draft, fail, identifier, revision, validate } from './storage.mjs'
 import { listSkills } from './skills.mjs'
 import { harnesses } from './models.mjs'
+import { loadUsageConfig } from './usage-config.mjs'
 
 const dist = process.env.NSTACK_DIST || join(import.meta.dirname, 'dist')
 const execution = z
@@ -254,6 +255,8 @@ export function createApp(
 ) {
   const store = createStore(dir)
   const engine = createEngine(dir)
+  const usageConfig = loadUsageConfig()
+  if (usageConfig.warning) console.warn(usageConfig.warning)
   const projects = createProjects(dir, engine.projects)
   const runs = {
     grokHandoff: (runId, nodeId, attempt) =>
@@ -313,6 +316,7 @@ export function createApp(
   })
   const graph = '/api/graphs/:id'
   app.get('/api/models', (_, res) => res.json(engine.models.info))
+  app.get('/api/usage/config', (_, res) => res.json(usageConfig.config))
   app.get('/api/models/:harness', async (req, res) =>
     res.json(await runs.models(req.params.harness)),
   )

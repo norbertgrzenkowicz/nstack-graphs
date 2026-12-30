@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
 import { homedir } from 'node:os'
+import { createUsageAccumulator, recordUsageEvent, finishUsageAccumulator } from './usage.mjs'
 
 class WorkerError extends Error {}
 class ProviderError extends WorkerError {}
@@ -307,23 +308,41 @@ async function main() {
   if (child.stdin) child.stdin.on('error', () => {}).end(prompt)
   const exited = once(child, 'close').catch(() => ['spawn failed'])
   const state = { output: '', failed: false }
-  for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
-    if (!line.trim()) continue
+  const usage = createUsageAccumulator(bin, model || 'default')
+  function checkpointUsage() {
+    const file = process.env.NSTACK_USAGE_FILE
+    const result = finishUsageAccumulator(usage)
+    if (!file || !result) return
+    const temp = `${file}.${process.pid}.tmp`
     try {
-      render(bin, JSON.parse(line), state)
-    } catch {
-      state.failed = true
-    }
+      writeFileSync(temp, JSON.stringify(result), { mode: 0o600, flag: 'w' })
+      renameSync(temp, file)
+    } catch {}
   }
-  const [code] = await exited
-  if (code === 'spawn failed' && isolated) throw new WorkerError('Could not start bwrap')
-  if (state.reason) throw new ProviderError(`${bin}: ${state.reason}`)
-  if (code !== 0) throw new ProviderError(`${bin} exited with ${code}`)
-  if (state.failed) throw new ProviderError('Provider stream failed')
-  if (typeof state.output !== 'string' || !state.output.trim())
-    throw new ProviderError('No model response')
-  progress('done', bin, 32)
-  console.log(state.output.trim())
+  try {
+    for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+      if (!line.trim()) continue
+      try {
+        const event = JSON.parse(line)
+        recordUsageEvent(usage, event, bin)
+        checkpointUsage()
+        render(bin, event, state)
+      } catch {
+        state.failed = true
+      }
+    }
+    const [code] = await exited
+    if (code === 'spawn failed' && isolated) throw new WorkerError('Could not start bwrap')
+    if (state.reason) throw new ProviderError(`${bin}: ${state.reason}`)
+    if (code !== 0) throw new ProviderError(`${bin} exited with ${code}`)
+    if (state.failed) throw new ProviderError('Provider stream failed')
+    if (typeof state.output !== 'string' || !state.output.trim())
+      throw new ProviderError('No model response')
+    progress('done', bin, 32)
+    console.log(state.output.trim())
+  } finally {
+    checkpointUsage()
+  }
 }
 
 main().catch((error) => {

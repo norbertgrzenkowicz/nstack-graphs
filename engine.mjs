@@ -4,6 +4,8 @@ import { createWorkspaces } from './workspaces.mjs'
 import { createModels, modelWorker } from './models.mjs'
 import { builtinTest, createSkills } from './skills.mjs'
 import { attemptRoute, external, replay } from './harness.mjs'
+import { sanitizeAttemptUsage } from './usage.mjs'
+import { claimUsageCheckpoint } from './usage-checkpoint.mjs'
 export { replay }
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -13,6 +15,12 @@ import { DatabaseSync } from 'node:sqlite'
 const kinds = new Set(['agent', 'approval', 'review', 'test', 'note'])
 const text = (value) => typeof value === 'string' && value.trim().length > 0
 const now = () => new Date().toISOString()
+const isModelNode = (node) =>
+  Boolean(
+    node?.harness &&
+      node.harness !== 'grokbot' &&
+      !['note', 'approval'].includes(node.kind),
+  )
 
 function dependencies(graph) {
   if (
@@ -118,11 +126,11 @@ function reviewRounds(run, nodeId) {
   return count
 }
 
-function rejectLoop(run, nodeId, output, deps) {
+function rejectLoop(run, nodeId, output, deps, extra = {}) {
   const edge = deps.loops.get(nodeId)
   if (!edge) return false
   const round = reviewRounds(run, nodeId) + 1
-  change(run, nodeId, 'failed', output, false, 0, { round })
+  change(run, nodeId, 'failed', output, false, 0, { round, ...extra })
   if (round >= edge.loop) return true
   const affected = new Set([edge.target])
   for (const id of affected) {
@@ -170,10 +178,11 @@ function routes(fallback) {
   )
 }
 
-function apply(run, { action, nodeId, output = '', attempt }, deps) {
+function apply(run, { action, nodeId, output = '', attempt }, deps, recover) {
   const children = deps.children
   if (typeof output !== 'string') throw Error('Output must be text')
   const entries = Object.entries(run.steps)
+  const nodes = new Map(run.graph.nodes.map((node) => [node.id, node]))
   if (action === 'resume') {
     if (run.status === 'passed') return
     for (const [id, step] of entries) {
@@ -186,6 +195,8 @@ function apply(run, { action, nodeId, output = '', attempt }, deps) {
         else change(run, id, previous?.status ?? 'pending', previous?.output, false, 0, previous?.status === 'pending' || previous?.status === 'waiting' ? extra : {})
       } else if (step.status === 'running') {
         const correction = activeCorrection(run, id)
+        const model = isModelNode(nodes.get(id))
+        const usage = model ? recover?.(id, step.attempts) : undefined
         change(
           run,
           id,
@@ -193,7 +204,12 @@ function apply(run, { action, nodeId, output = '', attempt }, deps) {
           'Interrupted. Verify the result before passing or failing.',
           false,
           0,
-          correction ? { correction } : {},
+          {
+            ...(correction ? { correction } : {}),
+            ...(model
+              ? { modelAttempt: true, ...(usage ? { usage } : { usageMissing: true }) }
+              : {}),
+          },
         )
       }
     }
@@ -203,8 +219,21 @@ function apply(run, { action, nodeId, output = '', attempt }, deps) {
     throw Error(`Run is ${run.status}`)
   if (action === 'cancel') {
     for (const [id, step] of entries) {
-      if (['pending', 'waiting', 'running'].includes(step.status))
-        change(run, id, 'cancelled', output)
+      if (['pending', 'waiting', 'running'].includes(step.status)) {
+        const model = step.status === 'running' && isModelNode(nodes.get(id))
+        const usage = model ? recover?.(id, step.attempts) : undefined
+        change(
+          run,
+          id,
+          'cancelled',
+          output,
+          false,
+          0,
+          model
+            ? { modelAttempt: true, ...(usage ? { usage } : { usageMissing: true }) }
+            : {},
+        )
+      }
     }
     change(run, null, 'cancelled', output)
     return
@@ -241,6 +270,7 @@ export function createEngine(dir) {
     process.env.NSTACK_REX === '1' ? process.env.NSTACK_REX_SESSION || 'Graph Runners' : null
   const active = new Map()
   mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stateDir = resolve(dir)
   const db = new DatabaseSync(join(dir, 'runs.sqlite'), { timeout: 5000 })
   const workspaces = createWorkspaces(dir, db)
   const skills = createSkills(db)
@@ -290,7 +320,7 @@ export function createEngine(dir) {
     return state
   }
 
-  function complete(id, nodeId, result) {
+  function complete(id, nodeId, result, rawUsage, launched = false) {
     const state = active.get(id)
     if (!state) return
     const saved = row(id)
@@ -298,16 +328,30 @@ export function createEngine(dir) {
     state.jobs.delete(nodeId)
     const run = JSON.parse(saved.data)
     const deps = dependencies(run.graph)
+    const node = run.graph.nodes.find((n) => n.id === nodeId)
+    const usage = sanitizeAttemptUsage(rawUsage)
+    const modelNode = isModelNode(node)
+    const extra = {}
+    if (usage) extra.usage = usage
+    if (launched && modelNode) {
+      extra.modelAttempt = true
+      if (!usage) extra.usageMissing = true
+    }
     const [status, output, rejected] = result
     if (status === 'unavailable') {
-      const node = run.graph.nodes.find((n) => n.id === nodeId)
       const next = (run.steps[nodeId].backup ?? 0) + 1
       const correction = activeCorrection(run, nodeId)
-      change(run, nodeId, 'failed', output)
+      change(run, nodeId, 'failed', output, false, 0, extra)
       if (node.backups?.[next - 1])
         change(run, nodeId, 'pending', '', false, next, correction ? { correction } : {})
-    } else if (!(status === 'failed' && rejected === 'rejected' && rejectLoop(run, nodeId, output, deps)))
-      change(run, nodeId, status, output)
+    } else if (
+      !(
+        status === 'failed' &&
+        rejected === 'rejected' &&
+        rejectLoop(run, nodeId, output, deps, extra)
+      )
+    )
+      change(run, nodeId, status, output, false, 0, extra)
     drive(run, saved.revision, deps)
   }
 
@@ -389,9 +433,9 @@ export function createEngine(dir) {
     }
     for (const { request, route } of requests) {
       const { id: key } = request.node
-      const finish = (result) => {
+      const finish = (result, launched, usage) => {
         try {
-          complete(id, key, result)
+          complete(id, key, result, usage, launched)
         } catch (error) {
           stopRun(id)
           console.error('Cannot save workflow result', id, error)
@@ -446,26 +490,29 @@ export function createEngine(dir) {
       stateDir: resolve(dir),
       project: run.project,
     }
-    function recorded(result, vt) {
+    function recorded(result, vt, usage) {
       try {
         const artifact = workspaces.finish(run, request, result[0] === 'passed')
         save(vt === undefined ? artifact : { ...artifact, vt })
       } catch (error) {
         result = ['failed', `Workspace: ${error.message}`]
       }
-      finish(result)
+      finish(result, true, usage)
     }
     const save = (update) => recordings.save(request, update)
     let stop
-    if (session) stop = launch(session, run, request, route, workspace, recordings, recorded)
+    if (session)
+      stop = launch(session, run, request, route, workspace, recordings, (result, usage) =>
+        recorded(result, undefined, usage),
+      )
     else {
       let vt = ''
       stop = execute(
         route,
         request,
-        (result) => {
+        (result, usage) => {
           if (request.node.kind !== 'agent' || result[0] !== 'passed') vt += `\n${result[1]}`
-          recorded(result, vt)
+          recorded(result, vt, usage)
         },
         workspace,
         (chunk) => {
@@ -564,6 +611,7 @@ export function createEngine(dir) {
         graph,
         task,
         createdAt: now(),
+        usageTracked: 1,
         events: [],
       })
       const snapshot = workspaces.describe(project, source)
@@ -600,7 +648,9 @@ export function createEngine(dir) {
         }
       }
       const deps = dependencies(run.graph)
-      apply(run, command, deps)
+      apply(run, command, deps, (nodeId, attempt) =>
+        claimUsageCheckpoint(stateDir, run.id, nodeId, attempt),
+      )
       if (command.action === 'cancel') {
         if (!update.run(null, JSON.stringify(run), id, revision).changes)
           throw Error('Run changed concurrently')

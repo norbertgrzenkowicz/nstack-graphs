@@ -544,3 +544,42 @@ test('auto skill routing prioritizes task intent over reusable seed prompts', as
   assert.ok(!webIds.includes('mobile-native'), `web got mobile-native: ${webIds}`)
   assert.ok(!webIds.includes('playbook:feature'), `web got feature: ${webIds}`)
 })
+
+test('usage config endpoint exposes validated operator rates and plans', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'graphs-usage-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'usage.json')
+  writeFileSync(
+    file,
+    JSON.stringify({
+      rates: { 'claude/opus': { inputPerMillion: 15, outputPerMillion: 75 } },
+      plans: { claude: { metric: 'tokens', unit: 'tokens', limit: 500000, window: '5h' } },
+    }),
+  )
+  const previous = process.env.NSTACK_USAGE_CONFIG
+  process.env.NSTACK_USAGE_CONFIG = file
+  t.after(() => {
+    if (previous === undefined) delete process.env.NSTACK_USAGE_CONFIG
+    else process.env.NSTACK_USAGE_CONFIG = previous
+  })
+  const { api } = await serve(t, join(dir, 'state'))
+  assert.deepEqual(await api('usage/config'), {
+    rates: {
+      'claude/opus': {
+        inputPerMillion: 15,
+        outputPerMillion: 75,
+        cacheReadPerMillion: 0,
+        cacheWritePerMillion: 0,
+      },
+    },
+    plans: {
+      claude: {
+        label: 'claude',
+        metric: 'tokens',
+        unit: 'tokens',
+        limit: 500000,
+        window: '5h',
+      },
+    },
+  })
+})

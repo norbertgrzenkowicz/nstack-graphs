@@ -22,6 +22,99 @@ import { kindLabel } from './Canvas'
 import { HarnessIcon, names } from './ModelPicker'
 import { attemptRoute, external, replay } from './harness.mjs'
 import { CopyText } from './Session'
+import { summarizeUsage, formatTokens, formatUSD, formatPercent } from './usage.mjs'
+
+const costSourceLong = {
+  provider: 'provider-reported',
+  estimated: 'estimated from rates',
+  mixed: 'provider + estimated',
+  zero: 'no tokens',
+}
+const costSourceShort = {
+  provider: 'provider',
+  estimated: 'est.',
+  mixed: 'mixed',
+  zero: 'no tokens',
+}
+
+function costSourceLabel(source, long = false) {
+  const names = long ? costSourceLong : costSourceShort
+  return names[source] || (long ? 'estimated from rates' : 'est.')
+}
+
+function planIdentity(plan) {
+  return plan.label === plan.key ? plan.label : `${plan.label} (${plan.key})`
+}
+
+function planLabel(plan) {
+  const provider = plan.key.split('/')[0]
+  return plan.label.toLowerCase().includes(provider.toLowerCase())
+    ? plan.label
+    : planIdentity(plan)
+}
+
+function StepUsageLine({ usage }) {
+  if (!usage.tokensRecorded && usage.cost === null) return null
+  const tokens = usage.tokensRecorded
+    ? `${usage.tokensKnown ? '' : '≥'}${formatTokens(usage.total)} tok${usage.tokensKnown ? '' : ' partial'}`
+    : '— tok'
+  const cost =
+    usage.cost === null
+      ? '—'
+      : `${formatUSD(usage.cost)}${usage.costState === 'partial' ? '+' : ''} ${costSourceLabel(usage.costSource)}${usage.costState === 'partial' ? ' partial' : ''}`
+  return (
+    <small className="runs-step-figures">
+      <span>{tokens}</span> · <span>{cost}</span>
+      {usage.plans.map((plan) => (
+        <React.Fragment key={plan.key}>
+          {' · '}
+          <span
+            title={`${planIdentity(plan)} · ${plan.window}`}
+            aria-label={`${formatPercent(plan.percent)} of ${planIdentity(plan)} ${plan.window}${plan.partial ? ' partial' : ''}`}
+          >
+            {formatPercent(plan.percent)}
+            {plan.partial ? ' partial' : ''}
+          </span>
+        </React.Fragment>
+      ))}
+    </small>
+  )
+}
+
+function UsageAttempts({ usage }) {
+  return (
+    <div className="runs-step-usage">
+      <small>
+        Usage · {usage.attempts.length} {usage.attempts.length === 1 ? 'attempt' : 'attempts'}
+        {usage.partialAttempts > 0 ? ` · ${usage.partialAttempts} incomplete` : ''}
+      </small>
+      <ol className="runs-usage-attempts">
+        {usage.attempts.map((attempt, index) => {
+          const attemptTokens = attempt.tokensRecorded
+            ? `${attempt.tokensKnown ? '' : '≥'}${formatTokens(attempt.total)} tok${attempt.tokensKnown ? '' : ' partial'}`
+            : 'tokens not recorded'
+          const attemptCost =
+            attempt.cost === null
+              ? 'cost not recorded'
+              : `${formatUSD(attempt.cost)}${attempt.costPartial ? '+' : ''} ${costSourceLabel(attempt.costSource)}${attempt.costPartial ? ' partial' : ''}`
+          const attemptPlans = attempt.plans.map(
+            (plan) =>
+              `${formatPercent(plan.percent)} ${planIdentity(plan)} · ${plan.window}${plan.partial || !attempt.tokensKnown ? ' partial' : ''}`,
+          )
+          return (
+            <li key={`${attempt.attempt}:${attempt.backup ?? 0}:${index}`}>
+              <span>
+                Attempt {attempt.attempt}
+                {attempt.backup ? ` · backup ${attempt.backup}` : ''}
+              </span>
+              <small>{[attemptTokens, attemptCost, ...attemptPlans].join(' · ')}</small>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
 
 async function request(path, options) {
   const response = await fetch(path, options)
@@ -62,6 +155,7 @@ function Step({
   runId,
   node,
   step,
+  usage,
   plan,
   open,
   toggle,
@@ -73,11 +167,21 @@ function Step({
 }) {
   const [output, setOutput] = useState('')
   const route = attemptRoute(node, step)
+  const showUsageAttempts =
+    usage &&
+    usage.attempts.length > 0 &&
+    (usage.attempts.length > 1 ||
+      usage.partialAttempts > 0 ||
+      usage.attempts[0].attempt > 1 ||
+      usage.attempts[0].backup)
   return (
     <div className="runs-step">
       <button className="runs-row" aria-expanded={open} onClick={toggle}>
         {open ? <ChevronDown /> : <ChevronRight />}
-        <span className="runs-name">{node.label || node.id}</span>
+        <span className="runs-name">
+          <span>{node.label || node.id}</span>
+          {usage && <StepUsageLine usage={usage} />}
+        </span>
         <Status status={step.status} />
       </button>
       {open && (
@@ -94,6 +198,7 @@ function Step({
               .filter(Boolean)
               .join(' · ')}
           </small>
+          {showUsageAttempts && <UsageAttempts usage={usage} />}
           {node.prompt && (
             <details>
               <summary>Prompt</summary>
@@ -196,12 +301,129 @@ function Step({
   )
 }
 
-function RunDetail({ run, back, busy, act, onRun, openStep }) {
+function UsageSection({ summary }) {
+  const stateLabel =
+    {
+      complete: 'Recorded',
+      partial: `Partial usage · ${summary.partialAttempts} of ${summary.attempts} incomplete`,
+      unknown: 'Usage unavailable',
+      legacy: 'Not recorded · older run',
+      none: 'No model calls',
+    }[summary.state] || summary.state
+  if (summary.state === 'none') return null
+  if (!summary.tokensRecorded && summary.cost === null && !summary.reportedAllowances.length)
+    return (
+      <section className="runs-usage" aria-label="Usage">
+        <div className="runs-usage-head">
+          <h3>Usage</h3>
+          <span className="runs-usage-state" data-state={summary.state}>
+            {stateLabel}
+          </span>
+        </div>
+      </section>
+    )
+  const tokensValue = summary.tokensRecorded
+    ? `${summary.tokensKnown ? '' : '≥'}${summary.total.toLocaleString('en-US')}`
+    : '—'
+  const tokensNote = !summary.tokensRecorded
+    ? 'not recorded'
+    : summary.tokensKnown
+      ? 'in + cache + out'
+      : 'partial'
+  const costValue =
+    summary.cost === null
+      ? '—'
+      : `${formatUSD(summary.cost)}${summary.costState === 'partial' ? '+' : ''}`
+  const costNote =
+    summary.cost === null
+      ? summary.costState === 'unconfigured'
+        ? 'Rates not set'
+        : 'No cost data'
+      : [
+          costSourceLabel(summary.costSource, true),
+          summary.costState === 'partial' && 'partial',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+  return (
+    <section className="runs-usage" aria-label="Usage">
+      <div className="runs-usage-head">
+        <h3>Usage</h3>
+        <span className="runs-usage-state" data-state={summary.state}>
+          {stateLabel}
+        </span>
+      </div>
+      <dl className="runs-metrics">
+        <div>
+          <dt>Tokens</dt>
+          <dd>
+            <strong
+              title={summary.tokensRecorded ? `${summary.total.toLocaleString()} tokens` : undefined}
+            >
+              {tokensValue}
+            </strong>
+            <small>{tokensNote}</small>
+          </dd>
+        </div>
+        <div>
+          <dt>API-equivalent</dt>
+          <dd>
+            <strong>{costValue}</strong>
+            <small>{costNote}</small>
+          </dd>
+        </div>
+      </dl>
+      <div className="runs-plans">
+        <h4>Subscription</h4>
+        {summary.plans.length === 0 ? (
+          <small>Allowance not set</small>
+        ) : (
+          summary.plans.map((plan) => (
+            <div
+              className="runs-plan-row"
+              key={plan.key}
+              title={`${planIdentity(plan)} · ${plan.window} · ${formatTokens(plan.tokens)} of ${formatTokens(plan.limit)} ${plan.unit}`}
+            >
+              <strong>
+                {formatPercent(plan.percent)}
+              </strong>
+              <span>
+                {planLabel(plan)} · {plan.window} ·{' '}
+                {formatTokens(plan.tokens)}/{formatTokens(plan.limit)} {plan.unit}
+                {plan.partial ? ' partial' : ''}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+      {summary.reportedAllowances.length > 0 && (
+        <div className="runs-account" aria-label="Account usage reported by provider">
+          <h4>Account usage (reported)</h4>
+          {summary.reportedAllowances.map((allowance) => (
+            <div className="runs-account-row" key={`${allowance.provider}\0${allowance.window}`}>
+              <strong>{formatPercent(allowance.percent)}</strong>
+              <small>
+                {allowance.provider} · {allowance.window}
+              </small>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function RunDetail({ run, back, busy, act, onRun, openStep, usageConfig }) {
   const [showTask, setShowTask] = useState(false)
   const [cursor, setCursor] = useState(null)
   const [expanded, setExpanded] = useState()
   const viewing = cursor !== null
   const frame = useMemo(() => (viewing ? replay(run, cursor) : run), [run, cursor, viewing])
+  const usage = useMemo(() => summarizeUsage(frame, usageConfig), [frame, usageConfig])
+  const usageByNode = useMemo(
+    () => new Map(usage.steps.map((step) => [step.id, step])),
+    [usage],
+  )
   useEffect(() => {
     onRun(frame)
   }, [frame, onRun])
@@ -303,6 +525,7 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
             {!event.nodeId && event.output && <pre>{event.output}</pre>}
           </div>
         )}
+        <UsageSection summary={usage} />
       </div>
       <div className="runs-list">
         <h3>
@@ -316,6 +539,7 @@ function RunDetail({ run, back, busy, act, onRun, openStep }) {
               key={`${node.id}:${run.steps[node.id].attempts}:${run.steps[node.id].status}`}
               runId={run.id}
               node={node}
+              usage={usageByNode.get(node.id)}
               plan={run.skillPlan?.[node.id]}
               openStep={openStep}
               step={step}
@@ -392,10 +616,22 @@ function RunPanel({ graph, onRun, close, openStep, creating, id, setId }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
+  const [usageConfig, setUsageConfig] = useState({ rates: {}, plans: {} })
   const run = history?.find((item) => item.id === id)
   const { items: projects, warnings } = useProjects(creating)
   const selected = projects.find((item) => item.id === project)
   const missing = Boolean(project && !selected)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/usage/config', { signal: controller.signal, cache: 'no-store' })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((config) => {
+        if (config && !controller.signal.aborted) setUsageConfig(config)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     setError('')
@@ -488,6 +724,7 @@ function RunPanel({ graph, onRun, close, openStep, creating, id, setId }) {
         {run ? (
           <RunDetail
             run={run}
+            usageConfig={usageConfig}
             onRun={onRun}
             openStep={openStep}
             busy={busy}

@@ -44,6 +44,7 @@ export function installHarnesses(dir) {
         assert.equal(fs.existsSync('partial'),false)
         const text = process.env.NSTACK_READ_ONLY === '1'
           ? JSON.stringify({passed:false,output:'Review rejected'}) : 'Backup succeeded'
+        send({type:'step_finish',part:{tokens:{input:1200,output:300,reasoning:50,cache:{read:400,write:0}},cost:0.0123}})
         send({type:'text',part:{text}})
       }
     `,

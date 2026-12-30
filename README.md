@@ -50,6 +50,35 @@ Set `NSTACK_REX=1` to launch workers in Rex on the server host. Install the Rex 
 
 The browser loads Ghostty only on demand. Live views refresh from the Rex terminal; closing the viewer does not stop work. The server saves the terminal screen and scrollback and closes each pane as soon as its attempt ends, including failures and cancellations. When the last pane closes, the run tab disappears. Results, terminal captures and patches remain in `runs.sqlite`. Without Rex, completed workers show their saved output. Previous runs and manual steps still have their results.
 
+## Usage and cost
+
+Each run records structured model usage per attempt in **Runs**, including retries, backups and loop iterations. The summary shows tokens, USD API-equivalent cost and subscription allowance use; the step breakdown shows each step and its attempts. The bundled worker reads usage from OpenCode (`step_finish`), Codex (`turn.completed`) and Claude Code (`result` and `rate_limit_event`) streams. It stores model IDs, token counts, provider cost and reported limit utilization only, without prompts, output or credentials.
+
+API-equivalent cost uses provider figures or an estimate from configured rates. OpenCode can report a zero balance charge for subscription traffic. For those calls the panel uses the configured rate or shows `—` if unavailable. Estimates use flat rates and exclude peak and long-context adjustments. Token totals include fresh input, cache reads and writes, and output including reasoning once. The worker also reads Antigravity result usage when supplied. Missing attempts make totals partial.
+
+Subscription percentages require an explicit token allowance for the model or harness. Use the actual allowance and window for your plan. Account-wide utilization appears separately. A subscription price alone cannot establish task usage.
+
+Set `NSTACK_USAGE_CONFIG` to an optional JSON file on the server. Keys in `rates` and `plans` match `<harness>/<model>` first, then the model ID, then the harness ID. `rates` require `inputPerMillion` and `outputPerMillion`; cache rates default to zero. Plans use token limits with an explicit unit and window; the percentage is this task's captured tokens divided by the plan limit.
+
+```json
+{
+  "rates": {
+    "claude/opus": {
+      "inputPerMillion": 15,
+      "outputPerMillion": 75,
+      "cacheReadPerMillion": 1.5,
+      "cacheWritePerMillion": 18.75
+    },
+    "opencode/test/chat": { "inputPerMillion": 2, "outputPerMillion": 8 }
+  },
+  "plans": {
+    "opencode/test/chat": { "label": "Example plan", "metric": "tokens", "unit": "tokens", "limit": 10000000, "window": "month" }
+  }
+}
+```
+
+An invalid configuration file is ignored with a server warning. Costs and plan percentages are recalculated from the saved usage when the panel loads.
+
 ## Live project selection
 
 ```sh

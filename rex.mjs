@@ -120,6 +120,7 @@ export function launch(session, run, request, route, workspace, recordings, comp
   let channel,
     pane,
     done = false,
+    usage,
     transcript = ''
   const server = createServer()
   const timer = setTimeout(() => finish(['failed', 'Rex runner did not connect']), 30000)
@@ -148,7 +149,7 @@ export function launch(session, run, request, route, workspace, recordings, comp
     }
     done = true
     cleanup()
-    complete(result)
+    complete(result, usage)
   }
   function begin() {
     if (!channel || !pane || done) return
@@ -168,6 +169,15 @@ export function launch(session, run, request, route, workspace, recordings, comp
       try {
         const message = JSON.parse(line)
         if (typeof message === 'string') transcript += message
+        else if (
+          message &&
+          typeof message === 'object' &&
+          !Array.isArray(message) &&
+          message.usage &&
+          typeof message.usage === 'object' &&
+          !Array.isArray(message.usage)
+        )
+          usage = message.usage
         else if (
           Array.isArray(message) &&
           [2, 3].includes(message.length) &&

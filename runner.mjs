@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
+import { usageCheckpoint, usageDir } from './usage-checkpoint.mjs'
 
 function verdict(kind, stdout) {
   if (kind === 'agent')
@@ -36,17 +41,37 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
   if (workspace.cwd) env.NSTACK_STEP_CWD = workspace.cwd
   if (workspace.testCwd) env.NSTACK_TEST_CWD = workspace.testCwd
   if (workspace.readOnly) env.NSTACK_READ_ONLY = '1'
+  const usageFile = workspace.stateDir
+    ? usageCheckpoint(workspace.stateDir, request.runId, request.node.id, request.attempt)
+    : join(tmpdir(), `nstack-usage-${randomUUID()}.json`)
+  mkdirSync(workspace.stateDir ? usageDir(workspace.stateDir) : dirname(usageFile), {
+    recursive: true,
+    mode: 0o700,
+  })
+  env.NSTACK_USAGE_FILE = usageFile
   const child = spawn(path, [], { detached: grouped, shell: false, cwd: workspace.cwd, env })
   let done = false
   const timer = setTimeout(
     () => stop(`Worker timed out after ${timeoutMs} ms`, 'unavailable'),
     timeoutMs,
   )
+  function takeUsage() {
+    try {
+      const data = JSON.parse(readFileSync(usageFile, 'utf8'))
+      return data && typeof data === 'object' && !Array.isArray(data) ? data : undefined
+    } catch {
+      return undefined
+    } finally {
+      try {
+        unlinkSync(usageFile)
+      } catch {}
+    }
+  }
   function finish(result) {
     if (done) return
     done = true
     clearTimeout(timer)
-    if (result) complete(result)
+    if (result) complete(result, takeUsage())
   }
   function stop(reason, status = 'failed') {
     if (done) return
@@ -118,11 +143,12 @@ function pane(socket) {
     stop = execute(
       route,
       request,
-      (result) => {
+      (result, usage) => {
         const [status, output] = result
         if (node.kind !== 'agent' || status !== 'passed') write(`\n${output}\n`)
         const ok = status === 'passed'
         process.exitCode = ok ? 0 : 1
+        if (usage && channel.writable) channel.write(JSON.stringify({ usage }) + '\n')
         process.stdout.write(`\n\x1b[${ok ? 32 : 31}m${status}\x1b[0m\n`, () =>
           channel.end(JSON.stringify(result) + '\n'),
         )

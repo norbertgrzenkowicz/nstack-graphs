@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,11 +10,17 @@ import { appendGraph } from './harness.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
 import { seeds } from './seeds.mjs'
 import { installSkills } from './skill-fixture.mjs'
+import { summarizeUsage } from './usage.mjs'
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
   const original = process.env.NSTACK_GRAPH_WORKERS
   const timeout = process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS
+  const inherited = {}
+  for (const key of ['NSTACK_STEP_CWD', 'NSTACK_WORKSPACE_ROOT', 'NSTACK_WORKSPACE', 'NSTACK_REX']) {
+    inherited[key] = process.env[key]
+    delete process.env[key]
+  }
   delete process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS
   const engines = []
   delete process.env.NSTACK_GRAPH_WORKERS
@@ -24,6 +30,10 @@ function fixture(t) {
     else process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS = timeout
     if (original === undefined) delete process.env.NSTACK_GRAPH_WORKERS
     else process.env.NSTACK_GRAPH_WORKERS = original
+    for (const [key, value] of Object.entries(inherited)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
     rmSync(dir, { recursive: true, force: true })
   })
   const open = (routes) => {
@@ -798,4 +808,171 @@ setTimeout(() => console.log('late result'), 60000)
   assert.equal(restored.steps.x.status, 'waiting')
   assert.equal(restored.steps.x.attempts, 1)
   assert.equal(reopened.get(id).status, 'cancelled')
+})
+
+function installSlowUsageHarness(dir, { emitUsage = true } = {}) {
+  writeFileSync(
+    join(dir, 'opencode'),
+    `#!${process.execPath}
+    const args = process.argv.slice(2)
+    if (args[0] === 'api') {
+      console.log(JSON.stringify({data:[{enabled:true,providerID:'test',type:'chat',id:'chat',name:'Test Chat',variants:[{id:'low'}]}]}))
+    } else {
+      ${emitUsage ? "console.log(JSON.stringify({type:'step_finish',part:{tokens:{input:150,output:20,cache:{read:0,write:0}},cost:0.03}}))" : ''}
+      console.log(JSON.stringify({type:'text',part:{text:'working'}}))
+      setInterval(() => {}, 1000)
+    }
+  `,
+    { mode: 0o700 },
+  )
+}
+
+test('timeout recovers a running worker checkpoint without waiting for the finally block', async (t) => {
+  const { dir, open } = fixture(t)
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of [
+      'PATH',
+      'NSTACK_HARNESSES',
+      'NSTACK_WORKSPACE_ROOT',
+      'NSTACK_GRAPH_WORKER_TIMEOUT_MS',
+    ]) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  installSlowUsageHarness(dir)
+  process.env.PATH = `${dir}:${process.env.PATH}`
+  process.env.NSTACK_HARNESSES = 'opencode'
+  process.env.NSTACK_WORKSPACE_ROOT = join(dir, 'scratch')
+  process.env.NSTACK_GRAPH_WORKER_TIMEOUT_MS = '500'
+  const engine = open()
+  const g = graph([['work', 'agent', 'Do work']])
+  Object.assign(g.nodes[0], { harness: 'opencode', model: 'test/chat', effort: 'low' })
+  const run = await settled(engine, engine.start(g, 'timeout usage'))
+  const failed = run.events.find((event) => event.nodeId === 'work' && event.status === 'failed')
+  assert.ok(failed?.usage, JSON.stringify(run.events))
+  assert.equal(failed.usage.models[0].tokens.input, 150)
+  assert.equal(failed.usage.models[0].tokens.output, 20)
+  assert.equal(failed.usage.reportedCostUSD, 0.03)
+  const summary = summarizeUsage(run, {})
+  assert.equal(summary.state, 'complete')
+  assert.equal(summary.attempts, 1)
+  assert.equal(summary.total, 170)
+  assert.equal(summary.cost, 0.03)
+  assert.equal(summary.costSource, 'provider')
+})
+
+test('closing and reopening recovers interrupted usage checkpoints and keeps manual decisions counted', async (t) => {
+  const { dir, open } = fixture(t)
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['PATH', 'NSTACK_HARNESSES', 'NSTACK_WORKSPACE_ROOT']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  installSlowUsageHarness(dir)
+  process.env.PATH = `${dir}:${process.env.PATH}`
+  process.env.NSTACK_HARNESSES = 'opencode'
+  process.env.NSTACK_WORKSPACE_ROOT = join(dir, 'scratch')
+  const engine = open()
+  const g = graph([['work', 'agent', 'Do work']])
+  Object.assign(g.nodes[0], { harness: 'opencode', model: 'test/chat', effort: 'low' })
+  const run = engine.start(g, 'interrupted usage')
+  const usageDir = join(dir, 'usage')
+  const end = Date.now() + 3000
+  while (Date.now() < end) {
+    let files = []
+    try {
+      files = readdirSync(usageDir)
+    } catch {}
+    if (files.length) break
+    await delay(20)
+  }
+  assert.ok(readdirSync(usageDir).length > 0, 'checkpoint was not written')
+  engine.close()
+  const reopened = open()
+  const interrupted = summarizeUsage(reopened.get(run.id), {})
+  assert.equal(interrupted.state, 'unknown')
+  assert.equal(interrupted.attempts, 1)
+  assert.equal(interrupted.missingAttempts, 1)
+  const resumed = reopened.action(run.id, { action: 'resume' })
+  assert.equal(resumed.steps.work.status, 'waiting')
+  assert.equal(resumed.steps.work.attempts, 1)
+  const recovered = summarizeUsage(resumed, {})
+  assert.equal(recovered.state, 'complete')
+  assert.equal(recovered.attempts, 1)
+  assert.equal(recovered.total, 170)
+  assert.equal(recovered.cost, 0.03)
+  assert.equal(recovered.costSource, 'provider')
+  const passed = reopened.action(run.id, {
+    action: 'pass',
+    nodeId: 'work',
+    attempt: 1,
+    output: 'verified manually',
+  })
+  assert.equal(passed.status, 'passed')
+  const after = summarizeUsage(passed, {})
+  assert.equal(after.state, 'complete')
+  assert.equal(after.attempts, 1)
+  assert.equal(after.total, 170)
+  assert.equal(after.cost, 0.03)
+})
+
+test('model worker usage persists per attempt across loops, replay and restart', async (t) => {
+  const { dir, open } = fixture(t)
+  const env = { ...process.env }
+  t.after(() => {
+    for (const key of ['PATH', 'NSTACK_HARNESSES', 'NSTACK_WORKSPACE_ROOT']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  })
+  installHarnesses(dir)
+  process.env.NSTACK_WORKSPACE_ROOT = join(dir, 'scratch')
+  const engine = open()
+  const g = graph(
+    [
+      ['doer', 'agent', 'Do the work'],
+      ['reviewer', 'review', 'Review the work'],
+    ],
+    [
+      ['doer', 'reviewer'],
+      ['reviewer', 'doer', 2],
+    ],
+  )
+  const selection = { harness: 'opencode', model: 'test/chat', effort: 'low' }
+  Object.assign(g.nodes[0], selection)
+  Object.assign(g.nodes[1], selection)
+  const run = await settled(engine, engine.start(g, 'Loop usage'))
+  assert.equal(run.steps.doer.attempts, 2)
+  assert.equal(run.steps.reviewer.attempts, 2)
+  const usageEvents = run.events.filter((event) => event.usage)
+  assert.equal(usageEvents.length, 4)
+  for (const event of usageEvents) {
+    assert.equal(event.modelAttempt, true)
+    assert.equal(event.usage.reportedCostUSD, 0.0123)
+    assert.equal(event.usage.models[0].model, 'test/chat')
+    assert.equal(event.usage.models[0].tokens.input, 1200)
+    assert.equal(event.usage.models[0].tokens.cacheRead, 400)
+    assert.equal(event.usage.models[0].tokens.output, 350)
+    assert.equal(event.usage.models[0].tokens.reasoning, 50)
+  }
+  const beforeClose = summarizeUsage(run, {})
+  assert.equal(beforeClose.state, 'complete')
+  assert.equal(beforeClose.attempts, 4)
+  assert.equal(beforeClose.total, 4 * 1950)
+  assert.equal(Number(beforeClose.cost.toFixed(4)), 0.0492)
+  assert.equal(beforeClose.costSource, 'provider')
+  assert.equal(beforeClose.steps.length, 2)
+  assert.equal(beforeClose.steps.find((step) => step.id === 'doer').attempts.length, 2)
+  const partialReplay = replay(run, run.events.indexOf(usageEvents[0]) + 1)
+  assert.equal(summarizeUsage(partialReplay, {}).attempts, 1)
+  assert.deepEqual(replay(run), run)
+  engine.close()
+  const reopened = open()
+  const stored = reopened.get(run.id)
+  assert.deepEqual(stored, run)
+  assert.deepEqual(summarizeUsage(stored, {}), beforeClose)
 })

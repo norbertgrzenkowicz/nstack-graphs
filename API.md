@@ -51,6 +51,7 @@ denied access 403, missing resources 404, stale writes or run state conflicts
 | GET `/api/graphs/:id/runs` | | Runs, newest first |
 | GET `/api/models` | | Enabled harness IDs and custom worker names |
 | GET `/api/models/:harness` | | `{models:[{id,name,efforts,group?,default?}],warning?}` from the selected CLI |
+| GET `/api/usage/config` | | Validated operator `{rates,plans}` from `NSTACK_USAGE_CONFIG`, or empty objects when unset |
 | GET `/api/skills` | Optional `?query=layout` | `{ready,items:[{id,description}]}`. `ready` indicates that NORB routing rules are installed. |
 | POST `/api/skills/preview` | `{id,task?,project?}` or `{draft,task?,project?}` | Skill plan by node ID. A draft uses the graph creation format. |
 | GET `/api/projects` | Optional `?details=1&scope=local` or `remote` | Current project IDs. Detailed response: `{items:[{id,name,group,git}],warnings}` |
@@ -121,6 +122,8 @@ the current graph and merge before retrying. To restore, submit old content
 with the current version. This adds a snapshot. Runs live in `runs.sqlite`.
 Include the version you reviewed when starting a run. A mismatch returns
 409 without starting work. Omit it to run the latest version unconditionally.
+
+Completed model attempts include `usage` on their run event (`version`, `source`, `tokensKnown`, `models` with `harness`, `model` and `input`/`cacheRead`/`cacheWrite`/`output`/`reasoning` counts, optional provider `reportedCostUSD`, and optional reported `allowances`). Usage is stored with the run, so replay and reloads keep each attempt once. Set `NSTACK_USAGE_CONFIG` to a JSON file of per-model rates and token plans as described in the README. The panel derives costs and percentages from the saved raw counts.
 
 Use `pass` or `fail` with a node ID and evidence in `output`. Use `retry`
 for a failed node or `restart` with `nodeId` to rerun that node and its
