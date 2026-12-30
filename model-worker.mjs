@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -29,7 +29,7 @@ function workspace(runId) {
     throw new WorkerError('Set NSTACK_WORKSPACE to an isolated worktree')
   return cwd
 }
-function sandbox(cwd, readOnly) {
+function sandbox(cwd, readOnly, testCwd) {
   const root = realpathSync(cwd)
   const paths = new Set(readOnly ? [root] : [])
   if (process.env.NSTACK_STATE_DIR) paths.add(realpathSync(process.env.NSTACK_STATE_DIR))
@@ -81,9 +81,16 @@ function sandbox(cwd, readOnly) {
   }
   for (const path of paths) args.push('--ro-bind', path, path)
   if (!readOnly) args.push('--bind', root, root)
+  if (testCwd) {
+    if (testCwd !== `${root}-test` || realpathSync(testCwd) !== testCwd)
+      throw new WorkerError('Invalid test checkout')
+    const metadata = join(testCwd, '.git')
+    args.push('--bind', testCwd, testCwd, '--ro-bind', metadata, metadata)
+    args.push('--setenv', 'TMPDIR', mkdtempSync(join(testCwd, '.nstack-tmp-')))
+  }
   const ssh = join(home, '.ssh')
   if (existsSync(ssh)) args.push('--tmpfs', ssh)
-  return [...args, '--chdir', root, '--']
+  return [...args, '--chdir', testCwd ?? root, '--']
 }
 
 const sensitive =
@@ -198,6 +205,7 @@ async function main() {
   const { node, skills = [], ...context } = JSON.parse(readFileSync(0, 'utf8'))
   const cwd = workspace(context.runId)
   const readOnly = process.env.NSTACK_READ_ONLY === '1'
+  const testCwd = readOnly && node.kind === 'test' ? process.env.NSTACK_TEST_CWD : undefined
   const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
   if (!node.harness) throw new WorkerError('No harness configured for this step')
   const { harness, model, effort } = node
@@ -212,7 +220,13 @@ async function main() {
       : []),
     'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
     'Keep prompts, credentials and secrets out of progress messages and results.',
-    ...(readOnly ? ['This workspace is read-only. Do not edit files.'] : []),
+    ...(testCwd
+      ? [
+          'Run builds and tests here in a disposable copy of the input commit. Do not edit source or tests. Use the read-only checkout at $NSTACK_STEP_CWD for history. Report results before the copy is discarded.',
+        ]
+      : readOnly
+        ? ['This workspace is read-only. Do not edit files.']
+        : []),
     `Step: ${node.label}\n${node.prompt}`,
     'Task and dependency outputs as JSON:',
     JSON.stringify(context),
@@ -231,7 +245,13 @@ async function main() {
         ...(model ? ['--model', model] : []),
         ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
         '--sandbox',
-        gate || readOnly ? 'read-only' : 'workspace-write',
+        (gate || readOnly) && !testCwd ? 'read-only' : 'workspace-write',
+        ...(testCwd
+          ? [
+              '-c',
+              'sandbox_workspace_write={writable_roots=[],exclude_slash_tmp=true,exclude_tmpdir_env_var=true,network_access=false}',
+            ]
+          : []),
         '-',
       ]
     }
@@ -278,8 +298,8 @@ async function main() {
     throw new ProviderError(
       `${bin}: prompt exceeds the argument limit. Reduce inputs or skill pins.`,
     )
-  const [exe, ...args] = [...(isolated ? sandbox(cwd, readOnly) : []), ...provider]
-  progress('start', `${bin} · ${readOnly ? 'read-only' : 'running'}`)
+  const [exe, ...args] = [...(isolated ? sandbox(cwd, readOnly, testCwd) : []), ...provider]
+  progress('start', `${bin} · ${testCwd ? 'test copy' : readOnly ? 'read-only' : 'running'}`)
   const child = spawn(exe, args, {
     cwd,
     stdio: [bin === 'codex' || bin === 'claude' ? 'pipe' : 'ignore', 'pipe', 'ignore'],

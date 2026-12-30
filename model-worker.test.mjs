@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -155,24 +155,33 @@ test('real bubblewrap protects linked checkout and main project while allowing c
     t,
     'local',
     `
-    assert.equal(process.cwd(), process.env.NSTACK_STEP_CWD)
     const write = file => fs.writeFileSync(file, 'change')
     const blocked = file => assert.throws(() => write(file), {code:'EROFS'})
-    blocked('../main/tracked')
-    blocked('../state/runs.sqlite')
-    assert.ok(!fs.existsSync('../.ssh/example'))
+    if (process.env.NSTACK_TEST_CWD) {
+      assert.equal(process.cwd(), process.env.NSTACK_TEST_CWD)
+      assert.equal(require('node:path').dirname(process.env.TMPDIR), process.cwd())
+      write(process.env.TMPDIR + '/scratch')
+      fs.mkdirSync('var')
+      write('var/result')
+      blocked('.git/config')
+      process.chdir(process.env.NSTACK_STEP_CWD)
+    }
+    assert.equal(process.cwd(), process.env.NSTACK_STEP_CWD)
+    blocked(process.env.HOME + '/main/tracked')
+    blocked(process.env.HOME + '/state/runs.sqlite')
+    assert.ok(!fs.existsSync(process.env.HOME + '/.ssh/example'))
     assert.equal(process.env.SSH_AUTH_SOCK,undefined)
     if (process.env.NSTACK_READ_ONLY === '1') {
       blocked('tracked')
       blocked('new')
       blocked('/proc/self/cwd/tracked')
     } else write('new')
-    write('../.config/state')
+    write(process.env.HOME + '/.config/state')
     send({type:'text',part:{text:verdict}})
   `,
   )
   const main = join(dir, 'main')
-  const step = join(dir, 'step')
+  const step = join(realpathSync(dir), 'state', 'step')
   mkdirSync(main)
   mkdirSync(join(dir, '.config'))
   mkdirSync(join(dir, 'state'))
@@ -199,6 +208,17 @@ test('real bubblewrap protects linked checkout and main project while allowing c
   git('add', 'tracked')
   git('commit', '-m', 'base')
   git('worktree', 'add', '--detach', step)
+  const build = `${step}-test`
+  git('clone', '--no-local', step, build)
+  const built = run({
+    NSTACK_STEP_CWD: step,
+    NSTACK_READ_ONLY: '1',
+    NSTACK_STATE_DIR: join(dir, 'state'),
+    NSTACK_TEST_CWD: build,
+  })
+  assert.equal(built.status, 0, built.stderr)
+  assert.ok(existsSync(join(build, 'var/result')))
+  assert.ok(!existsSync(join(step, 'var')))
   for (const mode of ['1', '0']) {
     const result = run({
       NSTACK_STEP_CWD: step,
@@ -214,6 +234,9 @@ test('real bubblewrap protects linked checkout and main project while allowing c
 
 test('invalid overrides and missing sandbox fail closed', (t) => {
   const { dir, run } = fixture(t, 'local', `fs.writeFileSync('ran', '')`)
+  const invalid = run({ NSTACK_STEP_CWD: dir, NSTACK_READ_ONLY: '1', NSTACK_TEST_CWD: dir })
+  assert.equal(invalid.status, 1)
+  assert.match(invalid.stderr, /Invalid test checkout/)
   for (const cwd of ['relative', dir]) {
     const result = run({ NSTACK_STEP_CWD: cwd, NSTACK_READ_ONLY: '1', PATH: dir })
     assert.equal(result.status, 1)

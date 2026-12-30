@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmdirSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
@@ -207,11 +207,28 @@ export function createWorkspaces(dir, db) {
     const name = key(run.id, node.id, attempt)
     const cwd = join(realpathSync(folder), name)
     const branch = `nstack/${name}`
-    if (read(run, name) || existsSync(cwd)) throw Error('Workspace already exists')
+    const testCwd = node.kind === 'test' && node.harness ? `${cwd}-test` : undefined
+    if (read(run, name) || existsSync(cwd) || (testCwd && existsSync(testCwd)))
+      throw Error('Workspace already exists')
     git(root, ['worktree', 'add', '--no-track', '-b', branch, cwd, start])
     const gitDir = rev(cwd, '--absolute-git-dir')
-    insert.run(run.id, name, JSON.stringify({ cwd, branch, gitDir, start }))
-    return { cwd, readOnly }
+    insert.run(run.id, name, JSON.stringify({ cwd, branch, gitDir, start, testCwd }))
+    if (testCwd) git(root, ['clone', '--no-local', '--no-tags', '--depth=1', '--', cwd, testCwd])
+    return { cwd, readOnly, testCwd }
+  }
+
+  function discardBuild(run, name, record, verify = false) {
+    const { cwd, testCwd, start } = record
+    if (!testCwd) return
+    if (testCwd !== `${cwd}-test`) throw Error('Invalid test checkout')
+    try {
+      if (verify && git(cwd, [`--work-tree=${testCwd}`, 'diff', '--name-only', start, '--']))
+        throw Error('Test worker changed tracked files')
+    } finally {
+      rmSync(testCwd, { recursive: true, force: true })
+      delete record.testCwd
+      update.run(JSON.stringify(record), run.id, name)
+    }
   }
 
   function finish(run, { node, attempt }, success) {
@@ -221,6 +238,7 @@ export function createWorkspaces(dir, db) {
     const record = read(run, name)
     const { cwd, branch, start } = record
     inspect(join(realpathSync(folder), name), record)
+    discardBuild(run, name, record, success)
     if (!success) return { diff: capture(cwd, start, join(dir, name)), branch }
     if (node.kind === 'agent') {
       git(cwd, ['add', '-A'])
@@ -256,6 +274,7 @@ export function createWorkspaces(dir, db) {
       try {
         const record = JSON.parse(data)
         inspect(cwd, record)
+        discardBuild(run, name, record)
         if (git(cwd, ['status', '--porcelain', '--ignored', '--untracked-files=all'])) continue
         git(root, ['merge-base', '--is-ancestor', rev(cwd, 'HEAD'), target])
         git(root, ['worktree', 'remove', cwd])

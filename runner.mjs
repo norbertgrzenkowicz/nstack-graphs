@@ -29,10 +29,12 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
   const env = { ...process.env }
   delete env.NSTACK_STEP_CWD
   delete env.NSTACK_READ_ONLY
+  delete env.NSTACK_TEST_CWD
   if (workspace.project) env.NSTACK_RUN_PROJECT = workspace.project
   else delete env.NSTACK_RUN_PROJECT
   if (workspace.stateDir) env.NSTACK_STATE_DIR = workspace.stateDir
   if (workspace.cwd) env.NSTACK_STEP_CWD = workspace.cwd
+  if (workspace.testCwd) env.NSTACK_TEST_CWD = workspace.testCwd
   if (workspace.readOnly) env.NSTACK_READ_ONLY = '1'
   const child = spawn(path, [], { detached: grouped, shell: false, cwd: workspace.cwd, env })
   let done = false

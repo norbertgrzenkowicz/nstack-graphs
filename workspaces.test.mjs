@@ -153,6 +153,50 @@ test('parallel attempts combine through manual nodes, pin HEAD and retain eviden
   assert.equal(read(next.cwd, 'two'), 'beta\n')
 })
 
+test('model tests build the dependency snapshot without publishing outputs to reviews', (t) => {
+  const { root, run, ws, start } = fixture(t, [
+    ['implement', 'verify'],
+    ['verify', 'review'],
+  ])
+  const edit = start('implement')
+  write(edit.cwd, 'tracked', 'implemented')
+  edit.finish()
+  const tip = git(edit.cwd, 'rev-parse', 'HEAD')
+  for (const attempt of [1, 2]) {
+    const request = { node: { id: 'verify', kind: 'test', harness: 'opencode' }, attempt }
+    run.steps.verify = { attempts: attempt }
+    const { cwd, readOnly, testCwd } = ws.prepare(run, request)
+    assert.equal(readOnly, true)
+    assert.ok(testCwd && testCwd !== cwd)
+    assert.equal(git(testCwd, 'rev-parse', 'HEAD'), tip)
+    assert.equal(read(testCwd, 'tracked'), 'implemented')
+    mkdirSync(join(testCwd, 'var'))
+    write(testCwd, 'var/result', 'proof')
+    assert.equal(existsSync(join(cwd, 'var')), false)
+    assert.equal(ws.finish(run, request, attempt === 2).diff, '')
+    assert.equal(existsSync(testCwd), false)
+  }
+  const review = ws.prepare(run, {
+    node: { id: 'review', kind: 'review', harness: 'opencode' },
+    attempt: 1,
+  })
+  assert.equal(review.readOnly, true)
+  assert.equal(review.testCwd, undefined)
+  assert.equal(git(review.cwd, 'rev-parse', 'HEAD'), tip)
+  assert.equal(existsSync(join(review.cwd, 'var')), false)
+  assert.equal(read(root, 'tracked'), 'original\n')
+})
+
+test('a passing test cannot replace tracked inputs in its disposable checkout', (t) => {
+  const { run, ws } = fixture(t)
+  const request = { node: { id: 'verify', kind: 'test', harness: 'opencode' }, attempt: 1 }
+  const { cwd, testCwd } = ws.prepare(run, request)
+  write(testCwd, 'tracked', 'tampered')
+  assert.throws(() => ws.finish(run, request, true), /changed tracked files/)
+  assert.equal(read(cwd, 'tracked'), 'original\n')
+  assert.ok(!existsSync(testCwd))
+})
+
 test('loop corrections build on the previous attempt snapshot', (t) => {
   const { run, ws, start } = fixture(t, [
     ['doer', 'reviewer'],
