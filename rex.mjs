@@ -47,7 +47,7 @@ async function open(session, previous, run, request, cwd, socket) {
     const first = made.initial_windows[0]
     pane = { sessionId: made.session_id, windowId: first.window_id, blockId: first.block_ids[0] }
   } else {
-    const windows = previous.length ? (await json('session', 'inspect', sessionId)).windows : []
+    const windows = previous.length ? (await json('session', 'inspect', sessionId)).windows ?? [] : []
     const tab = windows.find((w) =>
       previous.some((p) => p.sessionId === sessionId && p.windowId === w.window_id),
     )
@@ -112,8 +112,9 @@ export async function focusPane(pane, clientId) {
   )
 }
 
-let opening = Promise.resolve()
-export function launch(session, run, request, route, workspace, previous, save, complete) {
+let layout = Promise.resolve()
+export function launch(session, run, request, route, workspace, recordings, complete) {
+  const save = (update) => recordings.save(request, update)
   const dir = mkdtempSync(join(tmpdir(), 'graphs-'))
   const socket = join(dir, 'runner')
   let channel,
@@ -127,6 +128,11 @@ export function launch(session, run, request, route, workspace, previous, save, 
     server.close()
     channel?.destroy()
     rmSync(dir, { recursive: true, force: true })
+    if (pane) {
+      layout = layout
+        .then(() => recordings.closePane(run.id, pane))
+        .catch((error) => console.warn('Rex cleanup skipped', error.message))
+    }
   }
   async function finish(result) {
     if (done) return
@@ -184,10 +190,10 @@ export function launch(session, run, request, route, workspace, previous, save, 
   })
   server.on('error', (err) => finish(['failed', err.message]))
   server.listen(socket, () => {
-    opening = opening
+    layout = layout
       .then(async () => {
         if (done) return
-        pane = await open(session, previous(), run, request, workspace.cwd, socket)
+        pane = await open(session, recordings.previous(run.id), run, request, workspace.cwd, socket)
         if (done) {
           await rex('block', 'close', '-s', pane.sessionId, pane.blockId).catch(() => {})
           return
@@ -239,32 +245,40 @@ export function createRecordings(db) {
     if (!record) return view
     const { vt, cols, rows, diff, branch } = record
     Object.assign(view, { vt, cols, rows, diff, branch, available: Boolean(vt || branch) })
-    if (record.pane) {
+    if (live && record.pane) {
       const pane = JSON.parse(record.pane)
       try {
-        if (live || !vt) Object.assign(view, await capture(pane))
-        else await rex('block', 'call', ...target(pane), 'size')
+        Object.assign(view, await capture(pane))
         view.clients = await clients().catch(() => [])
         view.pane = pane
         view.available = true
       } catch (error) {
-        if (live) console.warn('Live capture unavailable', error.message)
+        console.warn('Live capture unavailable', error.message)
       }
     }
     return view
   }
-  async function retire(id) {
-    for (const pane of previous(id)) {
-      if (!db.isOpen) return
-      try {
+  async function closePane(id, pane, exitedOnly = false) {
+    try {
+      if (exitedOnly) {
         const state = await rex('block', 'call', ...target(pane), 'process').then(JSON.parse)
-        if (!state.last_exit || state.pid) continue
-        await rex('block', 'close', '-s', pane.sessionId, pane.blockId)
-      } catch (error) {
-        if (!/not found/i.test(error.stderr)) continue
+        if (!state.last_exit || state.pid) return
       }
-      if (db.isOpen) forget.run(id, JSON.stringify(pane))
+      await rex('block', 'close', '-s', pane.sessionId, pane.blockId)
+    } catch (error) {
+      if (!/not found/i.test(error.stderr)) throw error
     }
+    if (db.isOpen) forget.run(id, JSON.stringify(pane))
   }
-  return { save, previous, get, retire }
+  function retireExited() {
+    const stale = db.prepare(`SELECT runId, pane FROM recordings JOIN runs ON runs.id = runId
+      WHERE pane IS NOT NULL AND owner IS NULL`).all()
+    for (const { runId, pane } of stale) {
+      layout = layout
+        .then(() => closePane(runId, JSON.parse(pane), true))
+        .catch((error) => console.warn('Rex cleanup skipped', error.message))
+    }
+    return layout
+  }
+  return { save, previous, get, closePane, retireExited }
 }

@@ -48,7 +48,7 @@ Select a node on the run canvas or choose **Open session** under a step. Switch 
 
 Set `NSTACK_REX=1` to launch workers in Rex on the server host. Install the Rex CLI and connect a Rex app to the same server. All runs share **Graph Runners** (override with `NSTACK_REX_SESSION`). Each run gets a tab on its first routed step, with a pane per attempt. **Open in Rex** selects the pane in the chosen connected app and requires **Settings → General → Remote Control** in Rex. The worker runs a headless provider CLI; the pane shows its progress and result, not an interactive chat.
 
-The browser loads Ghostty only on demand. Live views refresh from the Rex terminal; closing the viewer does not stop work. The server saves the last terminal screen and scrollback, not a timed video. An hourly sweep retires exited panes 24 hours after a run ends. Results, terminal captures and patches remain in `runs.sqlite`. Without Rex, completed workers show their saved output. Previous runs and manual steps still have their results.
+The browser loads Ghostty only on demand. Live views refresh from the Rex terminal; closing the viewer does not stop work. The server saves the terminal screen and scrollback and closes each pane as soon as its attempt ends, including failures and cancellations. When the last pane closes, the run tab disappears. Results, terminal captures and patches remain in `runs.sqlite`. Without Rex, completed workers show their saved output. Previous runs and manual steps still have their results.
 
 ## Live project selection
 

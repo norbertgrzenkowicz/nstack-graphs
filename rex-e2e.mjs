@@ -4,8 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
-import { DatabaseSync } from 'node:sqlite'
-import { createRecordings } from './rex.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 import { createApp } from './server.mjs'
 import { installHarnesses } from './harness-fixture.mjs'
@@ -16,6 +15,18 @@ const project = join(dir, 'demo')
 const worker = join(dir, 'worker')
 const session = `Graphs QA ${crypto.randomUUID()}`
 const rex = (...args) => execFileSync('rex', args, { encoding: 'utf8', stdio: 'pipe' })
+async function expectBlocks(ids) {
+  const deadline = Date.now() + 5000
+  for (;;) {
+    const { blocks } = JSON.parse(rex('block', 'ls', '-s', session, '--json'))
+    const actual = blocks.map((block) => block.block_id).sort()
+    if (Date.now() >= deadline || JSON.stringify(actual) === JSON.stringify(ids)) {
+      assert.deepEqual(actual, ids)
+      return
+    }
+    await delay(50)
+  }
+}
 const git = (...args) =>
   execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {
     cwd: dir,
@@ -48,7 +59,7 @@ if(node.kind==='review'){
   fs.writeFileSync(node.id,'new content '+attempt)
   const release=${JSON.stringify(dir)}+'/'+task
   const wait=setInterval(()=>{
-    if(!fs.existsSync(release))return
+    if(!fs.existsSync(release+node.id))return
     clearInterval(wait)
     console.log('## Done '+attempt+'\\n\\n| File | Result |\\n| --- | --- |\\n| '+node.id+' | OK |')
   },50)
@@ -142,11 +153,15 @@ try {
     return view.scrollTop > 0 && view.scrollTop + view.clientHeight >= view.scrollHeight - 1
   })
   await click('Close session')
-  writeFileSync(join(dir, 'release'), '')
-  await page.waitForSelector('.runs-block [data-status="passed"]')
   const b = await api(`runs/${run.id}/steps/b/1`)
   assert.equal(live.pane.windowId, b.pane.windowId)
   assert.notEqual(live.pane.blockId, b.pane.blockId)
+  writeFileSync(join(dir, 'releasea'), '')
+  await expectBlocks([b.pane.blockId])
+  assert.ok((await api(`runs/${run.id}/steps/b/1`)).live)
+  writeFileSync(join(dir, 'releaseb'), '')
+  await page.waitForSelector('.runs-block [data-status="passed"]')
+  await expectBlocks([])
   assert.equal(git('-C', project, 'status', '--porcelain'), '')
   await page.locator('.react-flow__node[data-id="a"]').click()
   await page.waitForSelector('.session table')
@@ -187,16 +202,7 @@ try {
   assert.equal(second.pane.sessionId, live.pane.sessionId)
   assert.notEqual(second.pane.windowId, live.pane.windowId)
   await api(`runs/${other.id}`, { action: 'cancel' })
-  rex('wait', '-s', second.pane.sessionId, second.pane.blockId, '--for', '5s')
-  const db = new DatabaseSync(join(dir, 'state', 'runs.sqlite'))
-  await createRecordings(db).retire(run.id)
-  db.close()
-  const remaining = JSON.parse(rex('session', 'inspect', live.pane.sessionId, '--json'))
-  assert.deepEqual(
-    remaining.windows.map((w) => w.window_id),
-    [second.pane.windowId],
-  )
-  rex('session', 'kill', live.pane.sessionId)
+  await expectBlocks([])
   const archive = await api(attempt)
   assert.match(archive.vt, /Done 1/)
   assert.match(archive.diff, /new content 1/)
@@ -256,8 +262,8 @@ try {
   const failed = await api(`runs/${start.id}/steps/a/2`)
   const passed = await api(`runs/${start.id}/steps/a/3`)
   assert.match(failed.diff, /unfinished/)
-  assert.notEqual(failed.pane.blockId, passed.pane.blockId)
-  assert.equal(failed.pane.windowId, passed.pane.windowId)
+  assert.ok(!failed.pane && !passed.pane)
+  await expectBlocks([])
   assert.match(passed.vt, /Backup succeeded/)
   assert.doesNotMatch(passed.vt + failed.vt, /Private layout instructions/)
   assert.deepEqual(errors, [])

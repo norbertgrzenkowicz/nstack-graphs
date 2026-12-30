@@ -457,17 +457,7 @@ export function createEngine(dir) {
     }
     const save = (update) => recordings.save(request, update)
     let stop
-    if (session)
-      stop = launch(
-        session,
-        run,
-        request,
-        route,
-        workspace,
-        () => recordings.previous(id),
-        save,
-        recorded,
-      )
+    if (session) stop = launch(session, run, request, route, workspace, recordings, recorded)
     else {
       let vt = ''
       stop = execute(
@@ -543,15 +533,11 @@ export function createEngine(dir) {
       .all()
     for (const { id } of finished) {
       if (!db.isOpen) return
-      const run = get(id)
-      try {
-        cleanWorkspace(run)
-        if (Date.now() - Date.parse(run.updatedAt) > 86400000) await recordings.retire(id)
-      } catch (error) {
-        console.error('Cleanup skipped', id, error.message)
-      }
+      cleanWorkspace(get(id))
     }
+    if (session) await recordings.retireExited()
   }
+  if (session) recordings.retireExited()
   const sweep = setInterval(cleanup, 3600000)
   sweep.unref()
   return {
