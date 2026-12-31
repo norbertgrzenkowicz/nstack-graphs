@@ -159,6 +159,10 @@ test('real bubblewrap protects linked checkout and main project while allowing c
     const blocked = file => assert.throws(() => write(file), {code:'EROFS'})
     if (process.env.NSTACK_TEST_CWD) {
       assert.equal(process.cwd(), process.env.NSTACK_TEST_CWD)
+      const git = (...args) => require('node:child_process').execFileSync('git', args, {encoding:'utf8'}).trim()
+      assert.equal(git('show', 'HEAD^:tracked'), 'original')
+      assert.equal(git('show', 'HEAD:tracked'), 'change')
+      blocked(process.env.HOME + '/main/.git/objects/new')
       assert.equal(require('node:path').dirname(process.env.TMPDIR), process.cwd())
       write(process.env.TMPDIR + '/scratch')
       fs.mkdirSync('var')
@@ -207,9 +211,11 @@ test('real bubblewrap protects linked checkout and main project while allowing c
   writeFileSync(join(main, 'tracked'), 'original')
   git('add', 'tracked')
   git('commit', '-m', 'base')
+  writeFileSync(join(main, 'tracked'), 'change')
+  git('commit', '-am', 'change')
   git('worktree', 'add', '--detach', step)
   const build = `${step}-test`
-  git('clone', '--no-local', step, build)
+  git('clone', '--shared', '--no-tags', '--single-branch', step, build)
   const built = run({
     NSTACK_STEP_CWD: step,
     NSTACK_READ_ONLY: '1',

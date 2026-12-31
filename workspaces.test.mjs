@@ -169,6 +169,7 @@ test('model tests build the dependency snapshot without publishing outputs to re
     ['verify', 'review'],
   ])
   const edit = start('implement')
+  const base = git(edit.cwd, 'rev-parse', 'HEAD')
   write(edit.cwd, 'tracked', 'implemented')
   edit.finish()
   const tip = git(edit.cwd, 'rev-parse', 'HEAD')
@@ -179,6 +180,8 @@ test('model tests build the dependency snapshot without publishing outputs to re
     assert.equal(readOnly, true)
     assert.ok(testCwd && testCwd !== cwd)
     assert.equal(git(testCwd, 'rev-parse', 'HEAD'), tip)
+    assert.equal(git(testCwd, 'merge-base', base, 'HEAD'), base)
+    assert.equal(git(testCwd, 'diff', '--name-only', base, 'HEAD'), 'tracked')
     assert.equal(read(testCwd, 'tracked'), 'implemented')
     mkdirSync(join(testCwd, 'var'))
     write(testCwd, 'var/result', 'proof')

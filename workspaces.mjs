@@ -309,7 +309,7 @@ export function createWorkspaces(dir, db) {
         required: step?.required,
       }),
     )
-    if (testCwd) git(root, ['clone', '--no-local', '--no-tags', '--depth=1', '--', cwd, testCwd])
+    if (testCwd) git(root, ['clone', '--shared', '--no-tags', '--single-branch', '--', cwd, testCwd])
     return { cwd, readOnly, testCwd, ...(mac ? { mac } : {}) }
   }
 
