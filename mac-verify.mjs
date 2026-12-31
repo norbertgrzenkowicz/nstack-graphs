@@ -157,7 +157,7 @@ export async function verifyMac({ cwd, tree, profile, step, dest }, log = consol
       throw Error('MacBook unavailable. Check SSH connectivity and host authorization.')
     if (code !== 0 || packed !== 0 || error)
       throw Error(
-        `MacBook verification failed. Proof: ${dest}\n${failures.join('\n')}\n${tail.trim()}`,
+        `MacBook verification failed for ${tree}. Partial proof: ${dest} (${files.length} files)\n${failures.join('\n')}\n${tail.trim()}`,
       )
     verifyCaptures(files, step.required)
     writeFileSync(

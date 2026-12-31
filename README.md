@@ -18,7 +18,7 @@ Use **Append workflow** to copy another graph into the draft and connect its ent
 
 Right-click or double-click a graph in the sidebar to rename, duplicate, archive or move it to Trash. You can also use **…** or press **Shift+F10** on a graph. A duplicate starts with its own version and run history. **Archived** and **Trash** keep the original history and block new runs. Open either section and choose **Restore** to use a graph again.
 
-Select a connection from a review or test step back to an earlier agent step and set **Loop back passes** to iterate. A negative reviewer verdict sends its evidence back to the agent as a correction and resets downstream steps, up to the pass limit; an approval continues to the next step.
+Select a connection from a review or test step back to an earlier agent step and set **Loop back passes** to iterate. The engine collects parallel findings. The editing agent works from its last successful snapshot and sends the correction through the same checks. Keep approvals and external actions outside the loop.
 
 ## NORB mode
 
@@ -107,7 +107,7 @@ Select **Claude Code**, **Codex**, **OpenCode** or **Antigravity** on an agent, 
 
 For App Store Connect, put **Human approval** before the browser step. State the app ID, build and exact allowed action. Ask for the resulting state and submission ID, or a blocker if login or a decision is needed. Keep binary uploads on the Mac.
 
-Choose **Add backup** to add up to three alternatives to a step. Set the model and effort for each. The runner tries them in order if a harness is signed out, lacks model access, times out or returns a provider error. A negative review or test verdict stops the step. **Open session → Attempt** shows each outcome. **Retry** starts with the primary again.
+Choose **Add backup** to add up to three alternatives to a step. Set the model and effort for each. The runner tries them in order if a harness is signed out, lacks model access, times out or returns a provider error. A negative verdict follows a configured correction loop or blocks the step. **Open session → Attempt** shows each outcome. **Retry** starts with the primary again.
 
 Custom worker names in `NSTACK_GRAPH_WORKERS` remain routing keys for non-LLM executables such as `Xcode`. Unconfigured steps wait for manual results. The server accepts discovered projects and optional aliases. It creates separate Git worktrees and combines dependency snapshots for downstream checks. It never pushes or merges into the original branch.
 

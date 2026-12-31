@@ -74,6 +74,10 @@ function fixture(t) {
     if (process.env.MODE==='missing') process.exit(0)
     const name=process.env.MODE==='escape'?'../leak.png':'ios-/answer.png'
     console.log(JSON.stringify([name,'${png}']))
+    if (process.env.MODE==='failedCheck' && require('node:fs').readFileSync(${JSON.stringify(marker)},'utf8')==='xx') {
+      console.error('--- FAIL: TestTimeout\\nfailed MacBook targets: check')
+      process.exitCode = 1
+    }
   `,
     { mode: 0o700 },
   )
@@ -171,6 +175,25 @@ for (const [mode, message] of [
     assert.equal(existsSync(join(dir, 'state', 'proof', 'leak.png')), false)
   })
 }
+
+test('a failed post-build check returns the handoff and partial proof without passing QA', async (t) => {
+  const { settled, engine, marker, profile } = fixture(t)
+  process.env.MODE = 'failedCheck'
+  const run = await settled()
+  assert.equal(run.status, 'failed')
+  assert.equal(run.steps.qa.attempts, 0)
+  assert.equal(readFileSync(marker, 'utf8'), 'xx')
+  const output = run.steps.build.output
+  assert.ok(output.includes(profile.steps.build.trees[0]))
+  assert.match(output, /TestTimeout/)
+  assert.match(output, /Unverified agent output:\s+ok/)
+  const path = output.match(/Partial proof: (.+) \(/)[1]
+  assert.ok(existsSync(join(path, 'ios-/answer.png')))
+  assert.ok(!existsSync(join(path, 'manifest.json')))
+  const changes = engine.changes(run.id, 'build', 1)
+  assert.equal(changes.tip, null)
+  assert.match(changes.patch, /\+edited/)
+})
 
 test('only the authorized Mac project, graph, base and tree can execute remotely', async (t) => {
   const { source, profile, dir, marker } = fixture(t)

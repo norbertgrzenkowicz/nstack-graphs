@@ -527,6 +527,90 @@ if (node.id === 'doer') {
   assert.deepEqual(replay(run), run)
 })
 
+test('Ship a change collects parallel findings once and verifies the corrected work', async (t) => {
+  const { dir, open } = fixture(t)
+  const worker = join(dir, 'parallel')
+  writeFileSync(worker, `#!${process.execPath}
+const { node, inputs, correction } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+if (node.id === 'scope') console.log('criteria')
+else if (node.id === 'implement') {
+  if (correction && (!correction.includes('test failed') || !correction.includes('bad diff'))) process.exit(1)
+  console.log(correction ? 'fixed' : 'draft')
+} else {
+  const passed = inputs.implement === 'fixed'
+  const output = passed ? 'checked fix' : node.id === 'review' ? 'bad diff' : 'test failed'
+  console.log(JSON.stringify({ passed, output }))
+}`, { mode: 0o700 })
+  const ship = seeds.find((s) => s.name === 'Ship a change')
+  const g = graph(ship.nodes.map((n) => [n.id, n.kind, n.prompt, 'local']),
+    ship.edges.map((e) => [e.source, e.target, e.loop]))
+  const engine = open({ local: worker })
+  const run = await settled(engine, engine.start(g, 'Fix both issues'))
+  assert.equal(run.status, 'passed')
+  assert.equal(run.steps.scope.attempts, 1)
+  assert.equal(run.steps.implement.attempts, 2)
+  for (const id of ['verify', 'review']) {
+    assert.equal(run.steps[id].attempts, 2)
+    assert.equal(run.steps[id].output, 'checked fix')
+    assert.equal(run.events.filter((e) => e.nodeId === id && e.round === 1).length, 1)
+  }
+  assert.deepEqual(replay(run), run)
+})
+
+test('parallel corrections survive reopen and respect exhausted checks and human decisions', (t) => {
+  const { open } = fixture(t)
+  const g = graph(
+    [['edit', 'agent'], ['test', 'test', 'Run suite'], ['review', 'review'], ['gate', 'approval']],
+    [['edit', 'test'], ['edit', 'review'], ['review', 'gate'], ['test', 'edit', 2], ['review', 'edit', 3]],
+  )
+  let engine = open()
+  const { id } = engine.start(g, 'Keep the gate')
+  const decide = (nodeId, action, attempt) => engine.action(id, { nodeId, action, attempt, output: nodeId })
+  decide('edit', 'pass', 1)
+  assert.equal(decide('test', 'fail', 1).steps.review.status, 'waiting')
+  engine.close()
+  engine = open()
+  const next = decide('review', 'fail', 1)
+  assert.match(next.steps.edit.correction, /test/)
+  assert.match(next.steps.edit.correction, /review/)
+  decide('edit', 'pass', 2)
+  decide('test', 'fail', 2)
+  const failed = decide('review', 'fail', 2)
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.steps.edit.attempts, 2)
+  assert.equal(failed.steps.gate.status, 'pending')
+  assert.deepEqual(replay(failed), failed)
+})
+
+test('a concurrent rejection cannot erase a decision or replay an approved step', (t) => {
+  const engine = fixture(t).open()
+  for (const action of ['pass', 'fail']) {
+    const { id } = engine.start(graph(
+      [['edit', 'agent'], ['check', 'review'], ['gate', 'approval']],
+      [['edit', 'check'], ['edit', 'gate'], ['check', 'edit', 3]],
+    ), 'Preserve decision')
+    engine.action(id, { nodeId: 'edit', action: 'pass', attempt: 1, output: 'draft' })
+    engine.action(id, { nodeId: 'gate', action, attempt: 1, output: 'decision' })
+    const run = engine.action(id, { nodeId: 'check', action: 'fail', attempt: 1, output: 'broken' })
+    assert.equal(run.status, 'failed')
+    assert.equal(run.steps.gate.output, 'decision')
+    assert.equal(run.steps.edit.attempts, 1)
+  }
+})
+
+test('UI craft pass sends visual defects back to Build and keeps the original baseline', (t) => {
+  const ui = seeds.find((s) => s.name === 'UI craft pass')
+  const engine = fixture(t).open()
+  const { id } = engine.start(graph(ui.nodes.map((n) => [n.id, n.kind, n.prompt]),
+    ui.edges.map((e) => [e.source, e.target, e.loop])), 'Fix overflow')
+  for (const nodeId of ['capture', 'build'])
+    engine.action(id, { nodeId, action: 'pass', attempt: 1, output: 'screens' })
+  const run = engine.action(id, { nodeId: 'qa', action: 'fail', attempt: 1, output: 'overflow at 320px' })
+  assert.equal(run.steps.build.correction, 'overflow at 320px')
+  assert.equal(run.steps.capture.attempts, 1)
+  assert.equal(run.steps.build.attempts, 2)
+})
+
 test('a review loop stops at its pass limit and blocks submit', async (t) => {
   const { dir, open } = fixture(t)
   const worker = join(dir, 'reject-worker')

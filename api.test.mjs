@@ -165,6 +165,7 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((item) => item.name).sort(), [
     'actions',
+    'changes',
     'create',
     'execute',
     'graph_execute',
@@ -402,6 +403,95 @@ test('approval permissions follow the run snapshot even if MCP changes the live 
   const restarted = await call('actions', { runId: review.id, action: 'restart', nodeId: 'check' })
   assert.equal(restarted.steps.check.status, 'waiting')
   assert.equal(restarted.steps.check.attempts, 2)
+})
+
+test('a reconnecting requester can recover saved patches on both sides of a failure', async (t) => {
+  const { execFileSync } = await import('node:child_process')
+  const { setTimeout: delay } = await import('node:timers/promises')
+  const dir = mkdtempSync(join(tmpdir(), 'patches-'))
+  const saved = { ...process.env }
+  t.after(() => {
+    for (const key of ['NSTACK_GRAPH_WORKERS', 'NSTACK_PROJECTS', 'NSTACK_REX']) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const root = join(dir, 'source')
+  mkdirSync(root)
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'base')
+  const worker = join(dir, 'worker')
+  writeFileSync(worker, `#!${process.execPath}
+const { attempt } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'))
+require('node:fs').writeFileSync('work', 'é😀'.repeat(10000) + attempt + '\\n')
+if (attempt === 1) process.exit(1)
+console.log('done')
+`, { mode: 0o700 })
+  process.env.NSTACK_REX = '0'
+  process.env.NSTACK_GRAPH_WORKERS = JSON.stringify({ local: worker })
+  process.env.NSTACK_PROJECTS = JSON.stringify({ demo: root })
+  const { url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  const { id } = await call('create', {
+    ...draft, norbMode: false, nodes: [{ ...draft.nodes[0], kind: 'agent', model: 'local' }],
+  })
+  const { id: runId } = await call('execute', { id, task: 'save patch', project: 'demo' })
+  const other = await connectMcp(t, url)
+  const key = { runId, nodeId: 'check' }
+  for (const attempt of [1, 2]) {
+    if (attempt === 2) {
+      await other.denied('actions', { ...key, action: 'retry', attempt: 2 }, /attempt changed/)
+      await other.call('actions', { ...key, action: 'retry', attempt: 1 })
+    }
+    const deadline = Date.now() + 5000
+    while ((await other.call('actions', { runId })).status === 'running') {
+      assert.ok(Date.now() < deadline)
+      await delay(20)
+    }
+    const first = await other.call('changes', { ...key, attempt })
+    assert.equal(first.base, git('rev-parse', 'HEAD'))
+    assert.equal(first.start, first.base)
+    assert.equal(first.tip, attempt === 1 ? null : git('rev-parse', first.branch))
+    assert.equal(first.next, 16384)
+    const last = await other.call('changes', { ...key, attempt, offset: first.next })
+    assert.equal(last.next, null)
+    assert.ok((first.patch + last.patch).endsWith('+' + 'é😀'.repeat(10000) + attempt + '\n'))
+    await other.denied('changes', { ...key, attempt, offset: 99999 }, /offset/)
+  }
+  assert.equal((await other.call('changes', { ...key, attempt: 1 })).tip, null)
+  await other.denied('changes', { ...key, attempt: 3 }, /workspace/)
+  const command = { ...key, action: 'restart', output: 'Correct the patch' }
+  await other.denied('actions', { ...command, attempt: 1 }, /attempt changed/)
+  const restarted = await other.call('actions', { ...command, attempt: 2 })
+  assert.equal(restarted.events.findLast((e) => e.status === 'pending').correction, command.output)
+  const deadline = Date.now() + 5000
+  while ((await other.call('actions', { runId })).status === 'running') {
+    assert.ok(Date.now() < deadline)
+    await delay(20)
+  }
+  const second = await other.call('changes', { ...key, attempt: 2 })
+  const third = await other.call('changes', { ...key, attempt: 3 })
+  assert.equal(third.start, second.tip)
+  assert.notEqual(third.start, third.base)
+})
+
+test('a supervisor cannot erase a denied approval by retrying or restarting upstream', async (t) => {
+  const { api, url } = await serve(t)
+  const { call, denied } = await connectMcp(t, url)
+  const { id } = await call('create', {
+    ...draft,
+    nodes: [{ ...draft.nodes[0], id: 'plan', kind: 'note' }, ...draft.nodes],
+    edges: [{ id: 'link', source: 'plan', target: 'check', label: '' }],
+  })
+  const { id: runId } = await call('execute', { id, task: 'Review' })
+  const decision = await api(`runs/${runId}`, {
+    nodeId: 'check', action: 'fail', attempt: 1, output: 'Do not ship',
+  })
+  await denied('actions', { runId, action: 'retry', nodeId: 'check', attempt: 1 }, /web UI/)
+  await denied('actions', { runId, action: 'restart', nodeId: 'plan', attempt: 1 }, /web UI/)
+  assert.deepEqual(await call('actions', { runId }), decision)
 })
 
 test('HTTP restart reruns a branch and requires a fresh approval', async (t) => {

@@ -271,7 +271,7 @@ export function createWorkspaces(dir, db) {
         throw Error('MacBook resume requires a verified previous attempt in this run')
       tips.add(prior.tip)
     }
-    if (correction && attempt > 1) {
+    if (!readOnly && correction && attempt > 1) {
       for (let prev = attempt - 1; prev >= 1; prev--) {
         const previous = read(run, key(run.id, node.id, prev))?.tip
         if (previous) {
@@ -382,7 +382,14 @@ export function createWorkspaces(dir, db) {
     }
   }
 
-  return { list: () => [...roots.keys()], describe, init, prepare, finish, clean }
+  function snapshot(run, nodeId, attempt) {
+    const record = read(run, key(run.id, nodeId, attempt))
+    if (!record) throw Error('No workspace for this attempt')
+    const { branch, start, tip } = record
+    return { base: read(run, 'project').base, branch, start, tip: tip ?? null }
+  }
+
+  return { list: () => [...roots.keys()], describe, init, prepare, finish, clean, snapshot }
 }
 
 export function projectContext({ root, base, name }) {

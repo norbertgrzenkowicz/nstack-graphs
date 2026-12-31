@@ -153,6 +153,7 @@ except `render`, which returns SVG text. Tool errors set `isError`.
 | `preview_skills` | `{id,task?,project?}` or `{draft,task?,project?}` previews automatic matches and pins |
 | `history` | `{id}` |
 | `projects` | `{}` returns live project IDs and configured aliases |
+| `changes` | `{runId,nodeId,attempt,offset?}` reads a saved Git patch. Pass `next` as `offset` until `next` is null. |
 | `graph_execute`, `execute` | `{id,task,version?,project?}` starts only if the optional version matches the current graph |
 | `grokbot_handoff` | `{runId,nodeId,attempt}` reads the task, step prompt, direct inputs and selected skill bodies for a currently waiting Grok Bot attempt. Returns an error for stale attempts or other nodes. |
 | `actions` | `{runId}` reads a run. Add `action`, `nodeId`, `attempt` and `output` as for HTTP to update it. |
@@ -161,3 +162,14 @@ For `pass` or `fail`, send the reviewed `steps[nodeId].attempts` as `attempt`.
 On 409, review the new evidence before deciding again.
 
 The handoff is a read, not a reservation. Report the result with `actions` using the same `runId`, `nodeId` and `attempt`, plus `action` and nonblank `output`. The MCP server grants its normal graph access to connected clients. The copied instruction contains no credential and does not grant access.
+
+`changes` returns the project, pinned `base`, attempt `start`, `branch` and
+successful `tip`, plus up to 16,384 characters of `patch`. Each patch is
+relative to its own start. After corrections, inspect the full base-to-tip
+diff before integration. A null tip means the patch records unverified work
+from an unsuccessful attempt. A branch name records where work was created.
+The branch might already have been cleaned up. No terminal recording is sent.
+
+Only the web UI can retry an approval or restart a branch that would reset
+a waiting or decided approval. A supervisor may correct work upstream of
+an approval that has yet to open.

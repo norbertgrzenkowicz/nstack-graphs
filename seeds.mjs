@@ -130,6 +130,8 @@ export const seeds = [
       ['scope', 'review'],
       ['implement', 'verify'],
       ['implement', 'review'],
+      ['verify', 'implement', 3],
+      ['review', 'implement', 3],
     ],
   ),
   workflow(
@@ -173,6 +175,7 @@ export const seeds = [
       ['capture', 'build'],
       ['capture', 'qa'],
       ['build', 'qa'],
+      ['qa', 'build', 3],
     ],
   ),
   workflow(

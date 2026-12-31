@@ -131,17 +131,46 @@ function rejectLoop(run, nodeId, output, deps, extra = {}) {
   if (!edge) return false
   const round = reviewRounds(run, nodeId) + 1
   change(run, nodeId, 'failed', output, false, 0, { round, ...extra })
-  if (round >= edge.loop) return true
-  const affected = new Set([edge.target])
-  for (const id of affected) {
-    for (const child of deps.children.get(id)) affected.add(child)
-  }
-  for (const id of affected) {
-    if (id === edge.target)
-      change(run, id, 'pending', '', false, 0, { correction: output })
-    else change(run, id, 'pending', '')
-  }
   return true
+}
+
+function scheduleCorrections(run, { loops, children, parents }) {
+  const targets = new Set()
+  for (const { source, target } of loops.values()) {
+    if (run.steps[source].round) targets.add(target)
+  }
+  if (!targets.size) return false
+  const nodes = new Map(run.graph.nodes.map((node) => [node.id, node]))
+  let scheduled = false
+  nextTarget: for (const target of targets) {
+    const affected = new Set([target])
+    const findings = []
+    for (const id of affected) {
+      const step = run.steps[id]
+      const node = nodes.get(id)
+      if (step.status === 'running' || step.status === 'waiting') continue nextTarget
+      if (step.status === 'pending') {
+        if ([...parents.get(id)].every((key) => run.steps[key].status === 'passed'))
+          continue nextTarget
+      } else if (node.kind === 'approval' || external(attemptRoute(node, step))) {
+        continue nextTarget
+      }
+      if (step.status === 'failed') {
+        const edge = loops.get(id)
+        if (!step.round || edge?.target !== target || step.round >= edge.loop) continue nextTarget
+        findings.push([id, step.output])
+      }
+      for (const child of children.get(id)) affected.add(child)
+    }
+    if (!findings.length) continue
+    const correction = findings.length === 1
+      ? findings[0][1]
+      : findings.map(([id, output]) => `${id}:\n${output}`).join('\n\n')
+    for (const id of affected)
+      change(run, id, 'pending', '', false, 0, id === target ? { correction } : {})
+    scheduled = true
+  }
+  return scheduled
 }
 
 function check(prompt, { task, inputs }) {
@@ -240,14 +269,19 @@ function apply(run, { action, nodeId, output = '', attempt }, deps, recover) {
   }
   if (typeof nodeId !== 'string' || !Object.hasOwn(run.steps, nodeId)) throw Error('Unknown node')
   const step = run.steps[nodeId]
+  if (['restart', 'retry'].includes(action) && attempt !== undefined && attempt !== step.attempts)
+    throw Error('Run attempt changed. Review the current evidence again.')
   if (action === 'restart' && ['passed', 'failed'].includes(step.status)) {
     const affected = new Set([nodeId])
     for (const id of affected) {
       for (const child of children.get(id)) affected.add(child)
-      change(run, id, 'pending', id === nodeId ? output : '', false, 0, { restarted: true })
+      change(run, id, 'pending', id === nodeId ? output : '', false, 0, {
+        restarted: true,
+        ...(id === nodeId && text(output) ? { correction: output } : {}),
+      })
     }
   } else if (action === 'retry' && step.status === 'failed') {
-    const correction = activeCorrection(run, nodeId)
+    const correction = text(output) ? output : activeCorrection(run, nodeId)
     change(run, nodeId, 'pending', output, false, 0, correction ? { correction } : {})
   }
   else if (['pass', 'fail'].includes(action) && step.status === 'waiting') {
@@ -294,6 +328,23 @@ export function createEngine(dir) {
     WHERE id = ? AND revision = ?`)
 
   const current = db.prepare('SELECT revision FROM runs WHERE id = ?')
+  const patchPage = db.prepare(`SELECT length(diff) AS size, substr(diff, ?, 16384) AS patch
+    FROM recordings WHERE runId=? AND nodeId=? AND attempt=? AND branch=?`)
+  function changes(runId, nodeId, attempt, offset = 0) {
+    const run = get(runId)
+    if (!run.project || !Object.hasOwn(run.steps, nodeId))
+      throw Error('No workspace for this step')
+    const snapshot = workspaces.snapshot(run, nodeId, attempt)
+    const page = patchPage.get(offset + 1, runId, nodeId, attempt, snapshot.branch)
+    if (!page || page.patch === null) throw Error('No saved patch for this attempt')
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > page.size)
+      throw Error('Invalid patch offset')
+    const next = offset + 16384
+    return {
+      runId, nodeId, attempt, project: run.project, ...snapshot, offset,
+      patch: page.patch, next: next < page.size ? next : null,
+    }
+  }
   function cleanWorkspace(run) {
     try {
       workspaces.clean(run)
@@ -401,7 +452,7 @@ export function createEngine(dir) {
           advanced = true
         } else change(run, id, 'waiting', '', false, 0, correction ? { correction } : {})
       }
-      if (!advanced) break
+      if (!advanced && !scheduleCorrections(run, deps)) break
     }
     const states = Object.values(run.steps).map((step) => step.status)
     if (!running)
@@ -591,6 +642,7 @@ export function createEngine(dir) {
   sweep.unref()
   return {
     models,
+    changes,
     grokHandoff,
     previewSkills: (graph, task, project, source) =>
       skills.plan(graph, task, workspaces.describe(project, source)),

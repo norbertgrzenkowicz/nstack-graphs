@@ -57,10 +57,13 @@ engine.close()
 - A loop edge (`loop` 1–20) goes from a review or prose test step back to an
   earlier agent step. It is not a dependency edge: non-loop edges must stay
   acyclic. A negative JSON verdict or a manual fail records the failed review.
-  If the review attempt is below `loop`, the engine resets the target agent and
-  all its descendants to pending with `correction` set to the review output.
-  The next request for the target includes `correction`. When review attempts
-  reach `loop`, the review stays failed and its descendants remain blocked.
+  The engine lets parallel checks finish and sends one `correction` containing
+  their findings to the editing agent. All checks on the edited work run again.
+  A rejection at the edge's `loop` limit blocks the entire correction, as do
+  unresolved worker errors, a human decision or an external handoff in the
+  affected branch. Provider failures do not count as review rejections.
+  The Ship a change and UI craft pass templates allow two corrections per
+  check. Saved runs always use the edges pinned at launch.
   A passing review continues to its downstream steps. Project retries with a
   correction start from the target's previous attempt snapshot.
 
