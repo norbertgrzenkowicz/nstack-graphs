@@ -105,7 +105,8 @@ export function execute({ path, timeoutMs }, request, complete, workspace = {}, 
       ])
     else finish(verdict(request.node.kind, streams.stdout.join('')))
   })
-  child.stdin.on('error', () => {}).end(JSON.stringify(request) + '\n')
+  const input = workspace.mac ? { ...request, mac: workspace.mac } : request
+  child.stdin.on('error', () => {}).end(JSON.stringify(input) + '\n')
   return () => stop()
 }
 

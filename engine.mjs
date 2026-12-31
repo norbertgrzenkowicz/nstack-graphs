@@ -490,6 +490,8 @@ export function createEngine(dir) {
       stateDir: resolve(dir),
       project: run.project,
     }
+    if (workspace.mac?.profile?.timeoutMs)
+      route = { ...route, timeoutMs: workspace.mac.profile.timeoutMs }
     function recorded(result, vt, usage) {
       try {
         const artifact = workspaces.finish(run, request, result[0] === 'passed')

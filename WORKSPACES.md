@@ -12,6 +12,44 @@ Each start rechecks the ID against its source. The directory listing never trans
 
 For Mac and folder snapshots, the server reuses a local bare Git repository under `DATA_DIR/sources/` per source. Branches and worktrees live on the Linux runner. Selecting the Mac as a source does not write changes back to the Mac. The optional Xcode worker runs builds there. Existing runs keep their original base when the picker refreshes.
 
+## MacBook verification
+
+Set `NSTACK_MAC_RUNNERS` to the absolute path of a private JSON file on the server. `NSTACK_MAC_HOST` selects the trusted SSH destination. The Linux model sandbox never receives SSH credentials. Only the server operator can authorize which Git trees and Make targets run on the Mac account. Review all code and dependencies in each tree before granting access. The temporary Mac checkout isolates files from the original project. It does not sandbox target commands from the account.
+
+Example profile with placeholder Git IDs:
+
+```json
+[
+  {
+    "project": "MacBook:~/Projects/app",
+    "graphId": "craft",
+    "version": 1,
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "timeoutMs": 2400000,
+    "npmCi": "e2e",
+    "targets": ["check", "verify", "verify-ios"],
+    "steps": {
+      "capture": {
+        "phase": "before",
+        "trees": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+        "required": ["web-*/phone.png", "ios-*/**/*-comparison.png"]
+      },
+      "build": {
+        "phase": "after",
+        "trees": ["cccccccccccccccccccccccccccccccccccccccc"],
+        "required": ["web-*/phone.png", "ios-*/**/*-details.png"]
+      }
+    }
+  }
+]
+```
+
+Use the full run base commit and `git rev-parse '<commit>^{tree}'` for each permitted snapshot. Add `runId` to restrict the profile to one run. For a branch restart, `resumeAttempt` on a step can include an earlier successful snapshot from that step in the same pinned run. Its tree must also be authorized. New trees stop before SSH. The saved branch or patch remains available for review.
+
+`before` runs verification before the agent inspects the baseline read-only. `after` verifies the agent's finished tree. The Mac uses an empty temporary checkout, offline Go dependencies and optional offline `npm ci` without install scripts. Targets run serially under a per-account lock. Use only fixture targets that own their port, database and simulator. Optional `timeoutMs` overrides the worker timeout for these steps only. It covers the model and verification together.
+
+Fresh PNG and JPEG files from `var/proof/` and matching `doctor.json`, `installation.json` and `junit.xml` reports return to `DATA_DIR/proof/<attempt-key>/`. Each required glob must match an image. The runner checks the manifest against the Git tree and mounts proof read-only as `.nstack-proof-<step-id>/` in dependent workspaces, including disposable QA clones. An offline host, missing image or failed target fails the step. The runner never pushes to the source repository.
+
 ## Optional fixed aliases
 
 Set `NSTACK_PROJECTS` before starting the engine. Use local Git repositories with

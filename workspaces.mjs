@@ -8,6 +8,7 @@ import {
   fstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmdirSync,
@@ -16,6 +17,7 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { macProfile, verifyCaptures } from './mac-verify.mjs'
 
 const key = (...parts) =>
   createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24)
@@ -198,23 +200,44 @@ export function createWorkspaces(dir, db) {
     insert.run(run.id, 'project', JSON.stringify(snapshot))
   }
 
-  function dependencies(run, node) {
+  function dependencies(run, node, profile, proofs) {
     const ids = new Set([node.id])
     const tips = new Set()
     for (const id of ids) {
       if (id !== node.id) {
         const record = read(run, key(run.id, id, run.steps[id].attempts))
+        if (!record && profile && Object.hasOwn(profile.steps, id))
+          throw Error(`Missing verified MacBook proof for ${id}`)
         if (record) {
           const { tip } = record
           if (!tip) throw Error(`No successful workspace snapshot for ${id}`)
+          if (profile && Object.hasOwn(profile.steps, id)) {
+            const step = profile.steps[id]
+            const tree = rev(project(run).root, `${tip}^{tree}`)
+            if (!record.proof || !step.trees.includes(tree))
+              throw Error(`Missing verified MacBook proof for ${id}`)
+            checkProof(record.proof, tree, step.required)
+            proofs.push({ id, path: record.proof })
+          }
           tips.add(tip)
-          continue
+          if (!profile) continue
         }
       }
       for (const { source, target, loop } of run.graph.edges)
         if (!loop && target === id) ids.add(source)
     }
     return tips
+  }
+
+  function checkProof(path, tree, required) {
+    const file = join(path, 'manifest.json')
+    if (!existsSync(file)) throw Error('Missing MacBook proof manifest')
+    const manifest = JSON.parse(readFileSync(file, 'utf8'))
+    if (manifest.tree !== tree) throw Error('MacBook proof does not match the snapshot')
+    verifyCaptures(
+      manifest.files.filter((file) => existsSync(join(path, file))),
+      required,
+    )
   }
 
   function prepare(run, { node, attempt, correction }) {
@@ -228,8 +251,26 @@ export function createWorkspaces(dir, db) {
         throw Error('Invalid scratch path')
       return { cwd, readOnly }
     }
-    const { root, base } = project(run)
-    const tips = dependencies(run, node)
+    const snapshot = project(run)
+    const { root, base } = snapshot
+    const profile = macProfile(run, snapshot)
+    const step =
+      profile && Object.hasOwn(profile.steps, node.id) ? profile.steps[node.id] : undefined
+    if (step && (!node.harness || node.kind !== 'agent'))
+      throw Error('MacBook capture steps require a bundled agent')
+    const proofs = []
+    const tips = dependencies(run, node, profile, proofs)
+    if (step?.resumeAttempt) {
+      const prior = read(run, key(run.id, node.id, step.resumeAttempt))
+      if (
+        !profile.runId ||
+        !prior?.tip ||
+        attempt <= step.resumeAttempt ||
+        !step.trees.includes(rev(root, `${prior.tip}^{tree}`))
+      )
+        throw Error('MacBook resume requires a verified previous attempt in this run')
+      tips.add(prior.tip)
+    }
     if (correction && attempt > 1) {
       for (let prev = attempt - 1; prev >= 1; prev--) {
         const previous = read(run, key(run.id, node.id, prev))?.tip
@@ -248,9 +289,28 @@ export function createWorkspaces(dir, db) {
       throw Error('Workspace already exists')
     git(root, ['worktree', 'add', '--no-track', '-b', branch, cwd, start])
     const gitDir = rev(cwd, '--absolute-git-dir')
-    insert.run(run.id, name, JSON.stringify({ cwd, branch, gitDir, start, testCwd }))
+    let mac
+    if (profile && (step || proofs.length)) {
+      const folder = join(realpathSync(dir), 'proof')
+      mkdir(folder)
+      mac = { proofs }
+      if (step) Object.assign(mac, { profile, step, dest: join(folder, name) })
+    }
+    insert.run(
+      run.id,
+      name,
+      JSON.stringify({
+        cwd,
+        branch,
+        gitDir,
+        start,
+        testCwd,
+        proof: mac?.dest,
+        required: step?.required,
+      }),
+    )
     if (testCwd) git(root, ['clone', '--no-local', '--no-tags', '--depth=1', '--', cwd, testCwd])
-    return { cwd, readOnly, testCwd }
+    return { cwd, readOnly, testCwd, ...(mac ? { mac } : {}) }
   }
 
   function discardBuild(run, name, record, verify = false) {
@@ -284,6 +344,7 @@ export function createWorkspaces(dir, db) {
       throw Error('Read-only worker changed its workspace')
     }
     record.tip = rev(cwd, 'HEAD')
+    if (record.proof) checkProof(record.proof, rev(cwd, 'HEAD^{tree}'), record.required)
     const diff = git(cwd, ['diff', '--binary', '--no-ext-diff', '--no-textconv', start, record.tip])
     update.run(JSON.stringify(record), run.id, name)
     return { diff, branch }

@@ -1,6 +1,15 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
@@ -30,7 +39,7 @@ function workspace(runId) {
     throw new WorkerError('Set NSTACK_WORKSPACE to an isolated worktree')
   return cwd
 }
-function sandbox(cwd, readOnly, testCwd) {
+function sandbox(cwd, readOnly, testCwd, proofs = []) {
   const root = realpathSync(cwd)
   const paths = new Set(readOnly ? [root] : [])
   if (process.env.NSTACK_STATE_DIR) paths.add(realpathSync(process.env.NSTACK_STATE_DIR))
@@ -91,6 +100,12 @@ function sandbox(cwd, readOnly, testCwd) {
   }
   const ssh = join(home, '.ssh')
   if (existsSync(ssh)) args.push('--tmpfs', ssh)
+  for (const { id, path } of proofs) {
+    const destination = join(testCwd ?? root, `.nstack-proof-${id}`)
+    if (existsSync(destination)) throw new WorkerError('Proof directory already exists')
+    mkdirSync(destination)
+    args.push('--ro-bind', path, destination)
+  }
   return [...args, '--chdir', testCwd ?? root, '--']
 }
 
@@ -202,15 +217,43 @@ function render(bin, event, state) {
   }
 }
 
+async function macCheck(cwd, mac) {
+  const { verifyMac } = await import('./mac-verify.mjs')
+  const tmp = mkdtempSync(join(process.env.NSTACK_STATE_DIR, 'mac-index-'))
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_INDEX_FILE: join(tmp, 'index') },
+    }).trim()
+  try {
+    git('read-tree', 'HEAD')
+    git('add', '-A')
+    const tree = git('write-tree')
+    const files = await verifyMac({ ...mac, cwd, tree }, (line) => progress('verify', line))
+    return `MacBook verified ${tree} with ${mac.profile.targets.map((t) => 'make ' + t).join(', ')}. ${files.length} files in ${mac.dest}.`
+  } catch (error) {
+    throw new WorkerError(error.message)
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 async function main() {
-  const { node, skills = [], ...context } = JSON.parse(readFileSync(0, 'utf8'))
+  const { node, skills = [], mac, ...context } = JSON.parse(readFileSync(0, 'utf8'))
   const cwd = workspace(context.runId)
-  const readOnly = process.env.NSTACK_READ_ONLY === '1'
+  const baseline = mac?.step?.phase === 'before'
+  const readOnly = baseline || process.env.NSTACK_READ_ONLY === '1'
   const testCwd = readOnly && node.kind === 'test' ? process.env.NSTACK_TEST_CWD : undefined
   const isolated = readOnly || process.env.NSTACK_STEP_CWD !== undefined
   if (!node.harness) throw new WorkerError('No harness configured for this step')
   const { harness, model, effort } = node
   const gate = node.kind === 'review' || node.kind === 'test'
+  let evidence
+  if (baseline) {
+    evidence = await macCheck(cwd, mac)
+    mac.proofs.push({ id: node.id, path: mac.dest })
+  }
   const prompt = [
     ...(skills.length
       ? [
@@ -221,6 +264,29 @@ async function main() {
       : []),
     'Work only in this workspace. Do not publish, deploy, delegate or spend money.',
     'Keep prompts, credentials and secrets out of progress messages and results.',
+    ...(mac
+      ? [
+          ...mac.proofs.map(
+            ({ id }) =>
+              `Inspect the verified ${id} screenshots and manifest.json under .nstack-proof-${id}/ in this workspace.`,
+          ),
+          ...(baseline
+            ? [
+                `The MacBook already ran the baseline in an isolated checkout. Inspect the images and report paths. ${evidence}`,
+              ]
+            : []),
+          ...(mac.step?.phase === 'after'
+            ? [
+                'The runner will run the required checks serially on the MacBook and collect proof after your response. Do not run them locally or claim their results.',
+                ...(mac.step.resumeAttempt
+                  ? [
+                      'This checkout already includes your prior implementation. Preserve it and inspect it against the task.',
+                    ]
+                  : []),
+              ]
+            : []),
+        ]
+      : []),
     ...(testCwd
       ? [
           'Run builds and tests here in a disposable copy of the input commit. Do not edit source or tests. Use the read-only checkout at $NSTACK_STEP_CWD for history. Report results before the copy is discarded.',
@@ -299,7 +365,10 @@ async function main() {
     throw new ProviderError(
       `${bin}: prompt exceeds the argument limit. Reduce inputs or skill pins.`,
     )
-  const [exe, ...args] = [...(isolated ? sandbox(cwd, readOnly, testCwd) : []), ...provider]
+  const [exe, ...args] = [
+    ...(isolated ? sandbox(cwd, readOnly, testCwd, mac?.proofs) : []),
+    ...provider,
+  ]
   progress('start', `${bin} · ${testCwd ? 'test copy' : readOnly ? 'read-only' : 'running'}`)
   const child = spawn(exe, args, {
     cwd,
@@ -338,8 +407,10 @@ async function main() {
     if (state.failed) throw new ProviderError('Provider stream failed')
     if (typeof state.output !== 'string' || !state.output.trim())
       throw new ProviderError('No model response')
+    if (mac?.step?.phase === 'after') evidence = await macCheck(cwd, mac)
     progress('done', bin, 32)
     console.log(state.output.trim())
+    if (evidence) console.log(evidence)
   } finally {
     checkpointUsage()
   }

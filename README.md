@@ -79,6 +79,8 @@ Set `NSTACK_USAGE_CONFIG` to an optional JSON file on the server. Keys in `rates
 
 An invalid configuration file is ignored with a server warning. Costs and plan percentages are recalculated from the saved usage when the panel loads.
 
+For native checks on a MacBook, configure [MacBook verification](WORKSPACES.md#macbook-verification). Selecting a project alone grants source access only.
+
 ## Live project selection
 
 ```sh
