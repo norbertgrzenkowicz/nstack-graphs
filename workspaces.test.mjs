@@ -236,6 +236,28 @@ test('a passing test cannot replace tracked inputs in its disposable checkout', 
   assert.ok(!existsSync(testCwd))
 })
 
+test('model test checkout keeps full ancestry for history checks', (t) => {
+  const { root, run, ws, start } = fixture(t, [['work', 'verify']])
+  const base = git(root, 'rev-parse', 'HEAD')
+  const work = start('work')
+  write(work.cwd, 'change', 'one\n')
+  git(work.cwd, 'add', '.')
+  git(work.cwd, 'commit', '-m', 'agent change')
+  const tip = git(work.cwd, 'rev-parse', 'HEAD')
+  work.finish()
+  const request = {
+    node: { id: 'verify', kind: 'test', harness: 'opencode' },
+    runId: run.id,
+    attempt: 1,
+  }
+  run.steps.verify = { attempts: 1 }
+  const { testCwd } = ws.prepare(run, request)
+  assert.notEqual(base, tip)
+  assert.equal(git(testCwd, 'rev-parse', 'HEAD'), tip)
+  assert.equal(git(testCwd, 'merge-base', '--is-ancestor', base, 'HEAD'), '')
+  assert.equal(ws.finish(run, request, true).diff, '')
+})
+
 test('loop corrections build on the previous attempt snapshot', (t) => {
   const { run, ws, start } = fixture(t, [
     ['doer', 'reviewer'],
@@ -291,6 +313,43 @@ test('loop corrections walk back past failed attempts without a tip', (t) => {
   write(backup.cwd, 'work', 'fixed\n')
   const done = ws.finish(run, backupAttempt, true)
   assert.match(done.diff, /\+fixed/)
+})
+
+test('read-only retries with feedback use current dependency snapshots', (t) => {
+  const { run, ws, start } = fixture(t, [
+    ['work', 'review'],
+    ['work', 'check'],
+  ])
+  const first = start('work', 'agent', 1)
+  write(first.cwd, 'old-only', 'superseded\n')
+  first.finish()
+  for (const [id, kind] of [
+    ['review', 'review'],
+    ['check', 'test'],
+  ]) {
+    const initial = start(id, kind, 1)
+    assert.equal(read(initial.cwd, 'old-only'), 'superseded\n')
+    initial.finish()
+  }
+  const second = start('work', 'agent', 2)
+  write(second.cwd, 'current-only', 'latest\n')
+  second.finish()
+  for (const [id, kind] of [
+    ['review', 'review'],
+    ['check', 'test'],
+  ]) {
+    const request = {
+      node: { id, kind },
+      runId: run.id,
+      attempt: 2,
+      correction: 'use current feedback',
+    }
+    run.steps[id] = { attempts: 2 }
+    const retry = ws.prepare(run, request)
+    assert.equal(existsSync(join(retry.cwd, 'old-only')), false)
+    assert.equal(read(retry.cwd, 'current-only'), 'latest\n')
+    ws.finish(run, request, true)
+  }
 })
 
 test('merge conflicts stop before launch; retry uses the latest attempt only', (t) => {

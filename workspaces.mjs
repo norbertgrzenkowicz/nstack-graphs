@@ -160,6 +160,10 @@ export function createWorkspaces(dir, db) {
     if (row) return JSON.parse(row.data)
   }
 
+  function savedBranch(run, nodeId, attempt) {
+    return read(run, key(run.id, nodeId, attempt))?.branch
+  }
+
   function project(run) {
     const saved = read(run, 'project')
     const root = saved?.discovered ? saved.root : roots.get(run.project)
@@ -389,7 +393,7 @@ export function createWorkspaces(dir, db) {
     return { base: read(run, 'project').base, branch, start, tip: tip ?? null }
   }
 
-  return { list: () => [...roots.keys()], describe, init, prepare, finish, clean, snapshot }
+  return { list: () => [...roots.keys()], describe, init, prepare, finish, clean, snapshot, savedBranch }
 }
 
 export function projectContext({ root, base, name }) {

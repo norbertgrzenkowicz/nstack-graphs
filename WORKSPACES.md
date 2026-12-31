@@ -77,11 +77,13 @@ Unrelated branches stay separate. To review all edits together, connect every
 editing branch to one routed review or test.
 
 For project tests, the bundled model runs build and test commands in a
-disposable shallow clone (`NSTACK_TEST_CWD`) of the combined commit. Its
-Git metadata and the original worktree (`NSTACK_STEP_CWD`) stay read-only.
-Use the original for history. A passing test that changes tracked files fails
-the workspace check. Build outputs are discarded after the attempt, so include
-the observed results in the verdict. Reviews run in their read-only worktrees.
+disposable shared clone (`NSTACK_TEST_CWD`) of the combined commit. The clone
+shares object storage with the attempt worktree and keeps full history for
+ancestry checks; its Git metadata and the original worktree
+(`NSTACK_STEP_CWD`) stay read-only. A passing test that changes tracked files
+fails the workspace check. Build outputs are discarded after the attempt, so
+include the observed results in the verdict. Reviews run in their read-only
+worktrees.
 
 `finish(run, request, success)` snapshots successful agent edits on the attempt
 branch. On failure it reads the working files through a temporary index, leaving

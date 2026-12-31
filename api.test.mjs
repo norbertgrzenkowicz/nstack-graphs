@@ -1,15 +1,67 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { seeds } from './seeds.mjs'
 import { createApp } from './server.mjs'
 import { installSkills } from './skill-fixture.mjs'
+
+const git = (cwd, ...args) =>
+  execFileSync(
+    'git',
+    [
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'commit.gpgSign=false',
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.org',
+      ...args,
+    ],
+    { cwd, encoding: 'utf8', stdio: 'pipe' },
+  ).trim()
+
+function restoreEnv(t, values) {
+  const old = {}
+  for (const [key, value] of Object.entries(values)) {
+    old[key] = process.env[key]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+  t.after(() => {
+    for (const [key, value] of Object.entries(old)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+}
+
+async function waitFor(check, message, timeout = 5000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    if (await check()) return
+    await delay(10)
+  }
+  assert.fail(message)
+}
+
+async function waitRun(api, id, status = 'passed') {
+  let run
+  await waitFor(async () => {
+    run = await api(`runs/${id}`)
+    return run.status === status
+  }, `Run did not reach ${status}`)
+  return run
+}
 
 const draft = {
   name: 'Release <check>',
@@ -168,6 +220,7 @@ test('SDK client and HTTP API share graphs and reject stale execution without st
     'changes',
     'create',
     'execute',
+    'follow',
     'graph_execute',
     'grokbot_handoff',
     'history',
@@ -633,6 +686,1198 @@ test('auto skill routing prioritizes task intent over reusable seed prompts', as
   assert.ok(!webIds.includes('write-swift'), `web got write-swift: ${webIds}`)
   assert.ok(!webIds.includes('mobile-native'), `web got mobile-native: ${webIds}`)
   assert.ok(!webIds.includes('playbook:feature'), `web got feature: ${webIds}`)
+})
+
+test('MCP follow waits for changes, times out, and reports saved branches without private payloads', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-follow-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const oldSkills = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (oldSkills === undefined) delete process.env.NSTACK_SKILLS_DIR
+    else process.env.NSTACK_SKILLS_DIR = oldSkills
+  })
+  installSkills(work)
+  const started = join(work, 'started')
+  const release = join(work, 'release')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+fs.writeFileSync(${JSON.stringify(started)}, JSON.stringify(request.attempt))
+while (!fs.existsSync(${JSON.stringify(release)})) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+}
+fs.writeFileSync('tracked', 'changed by worker\\n')
+console.log('evidence ' + 'y'.repeat(2000))
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const graph = await call('create', {
+    name: 'Follow',
+    nodes: [
+      {
+        id: 'work',
+        label: 'Work',
+        kind: 'agent',
+        model: 'local',
+        prompt: 'SECRET_PROMPT inspect build',
+        x: 0,
+        y: 0,
+        skills: { mode: 'pinned', pins: ['layout'] },
+      },
+    ],
+    edges: [],
+  })
+  const run = await call('execute', {
+    id: graph.id,
+    task: 'SECRET_TASK follow the worker',
+    project: 'demo',
+  })
+  assert.equal(run.status, 'running')
+  await waitFor(() => existsSync(started), 'Worker did not start')
+  const current = await call('actions', { runId: run.id })
+  assert.equal(current.status, 'running')
+  const cursor = current.events.length
+
+  const firstAt = Date.now()
+  const first = await call('follow', { runId: run.id })
+  assert.ok(Date.now() - firstAt < 1000)
+  assert.equal(first.cursor, cursor)
+  assert.equal(first.runId, run.id)
+  assert.equal(first.status, 'running')
+  assert.equal(first.interrupted, false)
+  assert.equal(first.timedOut, false)
+  assert.deepEqual(first.events, [])
+  assert.deepEqual(first.branches, [])
+  assert.deepEqual(first.active, [
+    { nodeId: 'work', kind: 'agent', status: 'running', attempts: 1 },
+  ])
+
+  const timeoutAt = Date.now()
+  const timedOut = await call('follow', { runId: run.id, after: first.cursor, waitMs: 80 })
+  const timeoutElapsed = Date.now() - timeoutAt
+  assert.ok(timeoutElapsed >= 60, `Timed out too early: ${timeoutElapsed} ms`)
+  assert.ok(timeoutElapsed < 2000)
+  assert.equal(timedOut.timedOut, true)
+  assert.equal(timedOut.cursor, first.cursor)
+  assert.deepEqual(timedOut.events, [])
+
+  let settled = false
+  const pending = call('follow', {
+    runId: run.id,
+    after: first.cursor,
+    waitMs: 5000,
+  }).then((value) => {
+    settled = true
+    return value
+  })
+  await delay(200)
+  assert.equal(settled, false)
+  const wakeAt = Date.now()
+  writeFileSync(release, 'go')
+  const woken = await pending
+  const wakeElapsed = Date.now() - wakeAt
+  assert.ok(wakeElapsed < 2000, `Follow waited for timeout instead of waking: ${wakeElapsed} ms`)
+  assert.equal(settled, true)
+  assert.equal(woken.timedOut, false)
+  assert.equal(woken.status, 'passed')
+  assert.ok(woken.cursor > first.cursor)
+  const passed = woken.events.find((event) => event.nodeId === 'work' && event.status === 'passed')
+  assert.ok(passed)
+  assert.ok(passed.output.startsWith('evidence '))
+  assert.equal(passed.output.length, 500)
+  const step = woken.steps.find((item) => item.nodeId === 'work')
+  assert.ok(step)
+  assert.equal(step.kind, 'agent')
+  assert.equal(step.status, 'passed')
+  assert.equal(step.output.length, 500)
+  const recording = await api(`runs/${run.id}/steps/work/1`)
+  assert.match(recording.branch, /^nstack\/[a-f0-9]{24}$/)
+  assert.equal(step.branch, recording.branch)
+  assert.deepEqual(woken.branches, [
+    { nodeId: 'work', attempt: 1, branch: recording.branch },
+  ])
+  const text = JSON.stringify(woken)
+  assert.doesNotMatch(
+    text,
+    /SECRET_TASK|SECRET_PROMPT|Private layout instructions|diff --git|changed by worker/,
+  )
+  assert.ok(!('vt' in step))
+  assert.ok(!('diff' in step))
+})
+
+test('MCP follow falls back to the saved workspace branch when validation fails', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-follow-branch-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
+fs.readFileSync(0, 'utf8')
+execFileSync('git', ['checkout', '-b', 'worker-branch'])
+fs.writeFileSync('tracked', 'changed by worker\\n')
+console.log('finished in another branch')
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Saved branch fallback',
+      nodes: [
+        {
+          id: 'work',
+          label: 'Work',
+          kind: 'agent',
+          model: 'local',
+          prompt: 'Change branch',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await api(
+    `graphs/${graph.id}/runs`,
+    { task: 'Check workspace validation failure', project: 'demo' },
+    201,
+  )
+  const failed = await waitRun(api, run.id, 'failed')
+  assert.equal(failed.steps.work.status, 'failed')
+  assert.match(failed.steps.work.output, /^Workspace: Workspace identity changed/)
+  const savedBranches = git(root, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/nstack')
+    .split('\n')
+    .filter(Boolean)
+  assert.equal(savedBranches.length, 1)
+  const branch = savedBranches[0]
+  assert.match(branch, /^nstack\/[a-f0-9]{24}$/)
+  const recording = await api(`runs/${run.id}/steps/work/1`)
+  assert.equal(recording.available, false)
+  assert.ok(!recording.branch)
+  const followed = await call('follow', { runId: run.id })
+  assert.equal(followed.status, 'failed')
+  const step = followed.steps.find((item) => item.nodeId === 'work')
+  assert.equal(step.status, 'failed')
+  assert.equal(step.branch, branch)
+  assert.deepEqual(followed.branches, [{ nodeId: 'work', attempt: 1, branch }])
+})
+
+test('MCP follow redacts echoed task, prompts, and skill bodies before truncating evidence', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-echo-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const oldSkills = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (oldSkills === undefined) delete process.env.NSTACK_SKILLS_DIR
+    else process.env.NSTACK_SKILLS_DIR = oldSkills
+  })
+  const skillsRoot = installSkills(work)
+  const skillBody = '---\nname: layout\ndescription: Help with layout\n---\nPrivate "layout"\nSECRET_SKILL_LINE'
+  writeFileSync(join(skillsRoot, 'layout', 'SKILL.md'), skillBody)
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+if (request.node.id === 'echo') {
+  const privateBits = {
+    task: request.task,
+    prompt: request.node.prompt,
+    skill: request.skills[0].body,
+  }
+  console.log([
+    'safe-before',
+    'literal task: ' + privateBits.task,
+    'literal prompt: ' + privateBits.prompt,
+    'literal skill: ' + privateBits.skill,
+    'json: ' + JSON.stringify(privateBits),
+    'safe-after',
+  ].join('\\n'))
+} else {
+  console.log('x'.repeat(480) + request.task + '\\n' + JSON.stringify(request.node.prompt))
+}
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const task = 'SECRET_TASK "quoted"\nsecond line'
+  const prompt = 'SECRET_PROMPT "quoted"\nprompt line'
+  const boundaryPrompt = 'SECRET_BOUNDARY "quoted"\nboundary line'
+  const graph = await call('create', {
+    name: 'Echo',
+    nodes: [
+      {
+        id: 'echo',
+        label: 'Echo',
+        kind: 'agent',
+        model: 'local',
+        prompt,
+        x: 0,
+        y: 0,
+        skills: { mode: 'pinned', pins: ['layout'] },
+      },
+      {
+        id: 'boundary',
+        label: 'Boundary',
+        kind: 'agent',
+        model: 'local',
+        prompt: boundaryPrompt,
+        x: 0,
+        y: 100,
+        skills: { mode: 'off' },
+      },
+    ],
+    edges: [{ id: 'e1', source: 'echo', target: 'boundary', label: '' }],
+  })
+  const run = await call('execute', { id: graph.id, task, project: 'demo' })
+  const done = await waitRun(api, run.id)
+  assert.equal(done.status, 'passed')
+  assert.ok(done.steps.echo.output.includes(task))
+  assert.ok(done.steps.echo.output.includes(prompt))
+  assert.ok(done.steps.echo.output.includes(skillBody))
+  assert.ok(done.steps.echo.output.includes(JSON.stringify(task).slice(1, -1)))
+  const first = await call('follow', { runId: run.id })
+  assert.equal(first.status, 'passed')
+  for (const id of ['echo', 'boundary']) {
+    const step = first.steps.find((item) => item.nodeId === id)
+    assert.ok(step)
+    assert.ok(step.output)
+    assert.doesNotMatch(step.output, /SECRET_/)
+    assert.ok(!step.output.includes(JSON.stringify(skillBody).slice(1, -1)))
+  }
+  assert.match(first.steps.find((item) => item.nodeId === 'echo').output, /safe-before/)
+  assert.match(first.steps.find((item) => item.nodeId === 'echo').output, /safe-after/)
+  const events = await call('follow', { runId: run.id, after: 0 })
+  assert.ok(events.events.some((event) => event.nodeId === 'echo' && event.status === 'passed'))
+  assert.doesNotMatch(JSON.stringify(events.events), /SECRET_/)
+  assert.ok(
+    events.events.some((event) => event.nodeId === 'boundary' && event.status === 'passed'),
+  )
+  const correction = `Fix ${task} / ${prompt} / ${skillBody} / ${JSON.stringify({ task, prompt, skill: skillBody })}`
+  const restarted = await call('actions', {
+    runId: run.id,
+    nodeId: 'echo',
+    action: 'restart',
+    attempt: 1,
+    output: correction,
+  })
+  assert.equal(restarted.steps.echo.attempts, 2)
+  const restartedDone = await waitRun(api, run.id)
+  assert.equal(restartedDone.status, 'passed')
+  const followedRestart = await call('follow', { runId: run.id, after: first.cursor })
+  const pending = followedRestart.events.find(
+    (event) => event.nodeId === 'echo' && event.status === 'pending',
+  )
+  assert.ok(pending)
+  assert.ok(pending.correction)
+  assert.doesNotMatch(JSON.stringify(followedRestart), /SECRET_/)
+  assert.doesNotMatch(pending.correction, /SECRET_/)
+  const full = await call('actions', { runId: run.id })
+  assert.equal(
+    full.events.find((event) => event.nodeId === 'echo' && event.restarted).correction,
+    correction,
+  )
+})
+
+test('MCP follow redacts downstream note echoes and ignores whitespace-only or marker prompts', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-note-echo-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+if (request.node.id === 'echo') {
+  const note = request.inputs.context
+  console.log([
+    'safe-before',
+    'literal: ' + note,
+    'json: ' + JSON.stringify(note),
+    'safe-after',
+  ].join('\\n'))
+} else if (request.node.id === 'marker') {
+  console.log(request.task + ' safe-after')
+} else {
+  console.log('plain evidence with spaces')
+}
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const graph = await call('create', {
+    name: 'Note echo',
+    nodes: [
+      {
+        id: 'context',
+        label: 'Context',
+        kind: 'note',
+        model: '',
+        prompt: 'SECRET_NOTE_HEADER "quoted"\nSECRET_NOTE_BODY\n',
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'echo',
+        label: 'Echo',
+        kind: 'agent',
+        model: 'local',
+        prompt: 'Echo context',
+        x: 0,
+        y: 100,
+        skills: { mode: 'off' },
+      },
+      {
+        id: 'marker',
+        label: 'Marker',
+        kind: 'agent',
+        model: 'local',
+        prompt: 'redacted',
+        x: 100,
+        y: 0,
+        skills: { mode: 'off' },
+      },
+      {
+        id: 'spaces',
+        label: 'Spaces',
+        kind: 'agent',
+        model: 'local',
+        prompt: ' ',
+        x: 200,
+        y: 0,
+        skills: { mode: 'off' },
+      },
+    ],
+    edges: [{ id: 'e1', source: 'context', target: 'echo', label: '' }],
+  })
+  const run = await call('execute', {
+    id: graph.id,
+    task: 'SECRET_TASK',
+    project: 'demo',
+  })
+  const done = await waitRun(api, run.id)
+  assert.equal(done.status, 'passed')
+  assert.ok(done.steps.echo.output.includes('SECRET_NOTE_HEADER "quoted"'))
+  assert.ok(done.steps.echo.output.includes('SECRET_NOTE_BODY'))
+  const followed = await call('follow', { runId: run.id, after: 0 })
+  const payload = JSON.stringify(followed)
+  assert.doesNotMatch(payload, /SECRET_TASK|SECRET_NOTE_HEADER|SECRET_NOTE_BODY/)
+  const echo = followed.steps.find((item) => item.nodeId === 'echo')
+  assert.ok(echo.output.includes('safe-before'))
+  assert.ok(echo.output.includes('safe-after'))
+  const marker = followed.steps.find((item) => item.nodeId === 'marker')
+  assert.equal(marker.output, '[redacted] safe-after')
+  const spaces = followed.steps.find((item) => item.nodeId === 'spaces')
+  assert.equal(spaces.output, 'plain evidence with spaces')
+})
+
+test('MCP follow suppresses note prompts in steps and events', async (t) => {
+  const { api, url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Note follow',
+      nodes: [
+        {
+          id: 'note',
+          label: 'Context',
+          kind: 'note',
+          model: '',
+          prompt: 'SECRET_NOTE_PROMPT context body',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await api(`graphs/${graph.id}/runs`, { task: 'Read note' }, 201)
+  assert.equal(run.status, 'passed')
+  const first = await call('follow', { runId: run.id })
+  assert.equal(first.status, 'passed')
+  const step = first.steps.find((item) => item.nodeId === 'note')
+  assert.ok(step)
+  assert.equal(step.kind, 'note')
+  assert.ok(!('output' in step))
+  const next = await call('follow', { runId: run.id, after: 0 })
+  const event = next.events.find((item) => item.nodeId === 'note' && item.status === 'passed')
+  assert.ok(event)
+  assert.ok(!('output' in event))
+  const payload = JSON.stringify({ first, next })
+  assert.doesNotMatch(payload, /SECRET_NOTE_PROMPT/)
+})
+
+test('MCP follow omits prompt-derived evidence from built-in contains checks', async (t) => {
+  const { api, url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  for (const [name, needle, task, status] of [
+    ['pass', 'SECRET_PASS_NEEDLE', 'task includes SECRET_PASS_NEEDLE', 'passed'],
+    ['fail', 'SECRET_FAIL_NEEDLE', 'task includes nothing required', 'failed'],
+  ]) {
+    const graph = await api(
+      'graphs',
+      {
+        name: `Builtin ${name}`,
+        nodes: [
+          {
+            id: 'check',
+            label: 'Check',
+            kind: 'test',
+            model: '',
+            prompt: `contains: ${needle}`,
+            x: 0,
+            y: 0,
+          },
+        ],
+        edges: [],
+      },
+      201,
+    )
+    const run = await api(`graphs/${graph.id}/runs`, { task }, 201)
+    assert.equal(run.status, status)
+    assert.equal(
+      run.steps.check.output,
+      status === 'passed'
+        ? `Found "${needle}"`
+        : `Missing required text: ${needle}`,
+    )
+    const first = await call('follow', { runId: run.id })
+    const step = first.steps.find((item) => item.nodeId === 'check')
+    assert.ok(step)
+    assert.equal(step.status, status)
+    assert.ok(!('output' in step))
+    const next = await call('follow', { runId: run.id, after: 0 })
+    const event = next.events.find((item) => item.nodeId === 'check' && item.status === status)
+    assert.ok(event)
+    assert.ok(!('output' in event))
+    assert.doesNotMatch(JSON.stringify({ first, next }), new RegExp(needle))
+  }
+})
+
+test('MCP follow keeps safe built-in nonempty check evidence in steps and events', async (t) => {
+  const { api, url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Builtin nonempty',
+      nodes: [
+        {
+          id: 'check',
+          label: 'Check',
+          kind: 'test',
+          model: '',
+          prompt: 'nonempty',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await api(`graphs/${graph.id}/runs`, { task: 'Verify input' }, 201)
+  assert.equal(run.status, 'passed')
+  assert.equal(run.steps.check.output, 'Checked 1 non-empty input(s)')
+  assert.equal(run.steps.check.output.length, 28)
+  const first = await call('follow', { runId: run.id })
+  const step = first.steps.find((item) => item.nodeId === 'check')
+  assert.ok(step)
+  assert.equal(step.status, 'passed')
+  assert.equal(step.output, 'Checked 1 non-empty input(s)')
+  const next = await call('follow', { runId: run.id, after: 0 })
+  const event = next.events.find((item) => item.nodeId === 'check' && item.status === 'passed')
+  assert.ok(event)
+  assert.equal(event.output, 'Checked 1 non-empty input(s)')
+})
+
+test('MCP follow ignores contains prefix operands on notes while redacting full prompts', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-note-contains-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+console.log('fix src/foo.js and src/bar.js | ' + request.inputs.context)
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const graph = await call('create', {
+    name: 'Note contains',
+    nodes: [
+      {
+        id: 'context',
+        label: 'Context',
+        kind: 'note',
+        model: '',
+        prompt: 'contains: src/',
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'echo',
+        label: 'Echo',
+        kind: 'agent',
+        model: 'local',
+        prompt: 'Fix paths',
+        x: 0,
+        y: 100,
+        skills: { mode: 'off' },
+      },
+    ],
+    edges: [{ id: 'e1', source: 'context', target: 'echo', label: '' }],
+  })
+  const run = await call('execute', {
+    id: graph.id,
+    task: 'Fix paths',
+    project: 'demo',
+  })
+  const done = await waitRun(api, run.id)
+  assert.equal(done.status, 'passed')
+  assert.equal(done.steps.echo.output, 'fix src/foo.js and src/bar.js | contains: src/')
+  const first = await call('follow', { runId: run.id })
+  const step = first.steps.find((item) => item.nodeId === 'echo')
+  assert.ok(step)
+  assert.equal(step.output, 'fix src/foo.js and src/bar.js | [redacted]')
+  const next = await call('follow', { runId: run.id, after: 0 })
+  const event = next.events.find((item) => item.nodeId === 'echo' && item.status === 'passed')
+  assert.ok(event)
+  assert.equal(event.output, 'fix src/foo.js and src/bar.js | [redacted]')
+  assert.doesNotMatch(JSON.stringify({ first, next }), /contains: src\//)
+})
+
+test('built-in check output chains keep exact match evidence and do not match generic wording', async (t) => {
+  const { api } = await serve(t)
+  const chain = async (name, secondPrompt) => {
+    const graph = await api(
+      'graphs',
+      {
+        name,
+        nodes: [
+          {
+            id: 'first',
+            label: 'First',
+            kind: 'test',
+            model: '',
+            prompt: 'contains: GOOD_TOKEN',
+            x: 0,
+            y: 0,
+          },
+          {
+            id: 'second',
+            label: 'Second',
+            kind: 'test',
+            model: '',
+            prompt: secondPrompt,
+            x: 0,
+            y: 0,
+          },
+        ],
+        edges: [{ id: 'e1', source: 'first', target: 'second', label: '' }],
+      },
+      201,
+    )
+    return api(`graphs/${graph.id}/runs`, { task: 'GOOD_TOKEN' }, 201)
+  }
+  const sameLiteral = await chain('Same literal', 'contains: GOOD_TOKEN')
+  assert.equal(sameLiteral.steps.first.status, 'passed')
+  assert.equal(sameLiteral.steps.first.output, 'Found "GOOD_TOKEN"')
+  assert.equal(sameLiteral.steps.second.status, 'passed')
+  assert.equal(sameLiteral.status, 'passed')
+  const generic = await chain('Generic wording', 'contains: Found required text')
+  assert.equal(generic.steps.first.output, 'Found "GOOD_TOKEN"')
+  assert.equal(generic.steps.second.status, 'failed')
+  assert.equal(generic.status, 'failed')
+})
+
+test('MCP follow redacts downstream echoes of built-in contains operands', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-contains-echo-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+console.log('echo: ' + request.inputs.check)
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const graph = await call('create', {
+    name: 'Contains echo',
+    nodes: [
+      {
+        id: 'check',
+        label: 'Check',
+        kind: 'test',
+        model: '',
+        prompt: 'contains:   SECRET_CONTAINS_NEEDLE   ',
+        x: 0,
+        y: 0,
+      },
+      {
+        id: 'echo',
+        label: 'Echo',
+        kind: 'agent',
+        model: 'local',
+        prompt: 'Echo the check result',
+        x: 0,
+        y: 100,
+        skills: { mode: 'off' },
+      },
+    ],
+    edges: [{ id: 'e1', source: 'check', target: 'echo', label: '' }],
+  })
+  const run = await call('execute', {
+    id: graph.id,
+    task: 'Verify SECRET_CONTAINS_NEEDLE in the task',
+    project: 'demo',
+  })
+  const done = await waitRun(api, run.id)
+  assert.equal(done.status, 'passed')
+  assert.equal(done.steps.echo.output, 'echo: Found "SECRET_CONTAINS_NEEDLE"')
+  const first = await call('follow', { runId: run.id })
+  assert.doesNotMatch(JSON.stringify(first), /SECRET_CONTAINS_NEEDLE/)
+  const step = first.steps.find((item) => item.nodeId === 'echo')
+  assert.equal(step.output, 'echo: Found "[redacted]"')
+  const events = await call('follow', { runId: run.id, after: 0 })
+  assert.doesNotMatch(JSON.stringify(events), /SECRET_CONTAINS_NEEDLE/)
+  assert.equal(
+    events.events.find((event) => event.nodeId === 'echo' && event.status === 'passed').output,
+    'echo: Found "[redacted]"',
+  )
+})
+
+test('MCP follow merges overlapping redaction ranges and keeps trailing evidence', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-overlap-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+if (request.node.id === 'big') console.log('z'.repeat(65500) + ' trailing-verdict')
+else console.log('-'.repeat(80) + ' trailing-verdict')
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call } = await connectMcp(t, url)
+  const nodes = [
+    {
+      id: 'separator',
+      label: 'Separator',
+      kind: 'note',
+      model: '',
+      prompt: '---',
+      x: 0,
+      y: 0,
+    },
+    {
+      id: 'separator-echo',
+      label: 'Separator echo',
+      kind: 'agent',
+      model: 'local',
+      prompt: 'Echo separator',
+      x: 0,
+      y: 100,
+      skills: { mode: 'off' },
+    },
+    {
+      id: 'big',
+      label: 'Big echo',
+      kind: 'agent',
+      model: 'local',
+      prompt: 'Echo patterns',
+      x: 400,
+      y: 0,
+      skills: { mode: 'off' },
+    },
+  ]
+  for (let size = 1; size <= 16; size++)
+    nodes.push({
+      id: `pattern-${size}`,
+      label: `Pattern ${size}`,
+      kind: 'note',
+      model: '',
+      prompt: 'z'.repeat(size),
+      x: 200,
+      y: size * 20,
+    })
+  const graph = await call('create', { name: 'Overlap', nodes, edges: [] })
+  const run = await call('execute', { id: graph.id, task: 'fixture', project: 'demo' })
+  const done = await waitRun(api, run.id)
+  assert.equal(done.status, 'passed')
+  const first = await call('follow', { runId: run.id })
+  for (const id of ['separator-echo', 'big']) {
+    const step = first.steps.find((item) => item.nodeId === id)
+    assert.equal(step.output, '[redacted] trailing-verdict')
+  }
+  const events = await call('follow', { runId: run.id, after: 0 })
+  for (const id of ['separator-echo', 'big']) {
+    const event = events.events.find((item) => item.nodeId === id && item.status === 'passed')
+    assert.equal(event.output, '[redacted] trailing-verdict')
+  }
+})
+
+test('MCP follow caps redaction work and fails closed on long repeated patterns', async (t) => {
+  const { api, url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  const pattern = 'x'.repeat(65536)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Long overlap',
+      nodes: [
+        {
+          id: 'manual',
+          label: 'Manual',
+          kind: 'test',
+          model: '',
+          prompt: pattern,
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await api(`graphs/${graph.id}/runs`, { task: 'Long overlap' }, 201)
+  assert.equal(run.status, 'waiting')
+  const longOutput = 'x'.repeat(1000000 - 18) + ' trailing-evidence'
+  const passed = await api(`runs/${run.id}`, {
+    action: 'pass',
+    nodeId: 'manual',
+    attempt: 1,
+    output: longOutput,
+  })
+  assert.equal(passed.status, 'passed')
+  assert.equal(passed.steps.manual.output, longOutput)
+  const started = Date.now()
+  const followed = await call('follow', { runId: run.id, after: 0, waitMs: 0 })
+  const elapsed = Date.now() - started
+  assert.ok(elapsed < 5000, `follow took ${elapsed} ms`)
+  assert.equal(followed.status, 'passed')
+  assert.equal(followed.steps.find((step) => step.nodeId === 'manual').output, '[redacted]')
+  assert.equal(
+    followed.events.find((event) => event.nodeId === 'manual' && event.status === 'passed')
+      .output,
+    '[redacted]',
+  )
+  assert.ok(!JSON.stringify(followed).includes(pattern))
+  assert.ok(!JSON.stringify(followed).includes('trailing-evidence'))
+})
+
+test('MCP follow returns waiting snapshots immediately and keeps actions reads compatible', async (t) => {
+  const { api, url } = await serve(t)
+  const { call } = await connectMcp(t, url)
+  const graph = await api('graphs', draft, 201)
+  const run = await api(`graphs/${graph.id}/runs`, { task: 'Review' }, 201)
+  const firstAt = Date.now()
+  const first = await call('follow', { runId: run.id, waitMs: 5000 })
+  assert.ok(Date.now() - firstAt < 1000)
+  assert.equal(first.status, 'waiting')
+  assert.equal(first.cursor, run.events.length)
+  assert.equal(first.timedOut, false)
+  assert.deepEqual(first.waiting, [
+    { nodeId: 'check', kind: 'approval', status: 'waiting', attempts: 1 },
+  ])
+  const againAt = Date.now()
+  const again = await call('follow', {
+    runId: run.id,
+    after: first.cursor,
+    waitMs: 5000,
+  })
+  assert.ok(Date.now() - againAt < 1000)
+  assert.equal(again.cursor, first.cursor)
+  assert.equal(again.timedOut, false)
+  assert.deepEqual(again.events, [])
+  assert.deepEqual(await call('actions', { runId: run.id }), run)
+})
+
+test('MCP restart feedback reaches the same agent from its latest snapshot and rejects stale attempts', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-feedback-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const root = join(work, 'project')
+  git(work, 'init', '-b', 'main', root)
+  writeFileSync(join(root, 'tracked'), 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'base')
+  const log = join(work, 'requests.jsonl')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+const request = JSON.parse(fs.readFileSync(0, 'utf8'))
+const tracked = fs.readFileSync('tracked', 'utf8')
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({
+  attempt: request.attempt,
+  correction: request.correction ?? null,
+  task: request.task,
+  tracked,
+}) + '\\n')
+if (request.correction) fs.writeFileSync('tracked', 'corrected\\n')
+else fs.writeFileSync('tracked', 'first\\n')
+console.log(request.correction ? 'fixed with feedback' : 'initial result')
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_PROJECTS: JSON.stringify({ demo: root }),
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const { api, url } = await serve(t, join(work, 'state'))
+  const { call, denied } = await connectMcp(t, url)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Feedback',
+      nodes: [
+        {
+          id: 'work',
+          label: 'Work',
+          kind: 'agent',
+          model: 'local',
+          prompt: 'Edit tracked',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const started = await api(
+    `graphs/${graph.id}/runs`,
+    { task: 'Original task SECRET', project: 'demo' },
+    201,
+  )
+  const first = await waitRun(api, started.id)
+  const requests = () =>
+    readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+  assert.equal(requests().length, 1)
+  assert.equal(requests()[0].attempt, 1)
+  assert.equal(requests()[0].correction, null)
+  assert.equal(requests()[0].tracked, 'original\n')
+  const branch1 = (await api(`runs/${started.id}/steps/work/1`)).branch
+  assert.match(branch1, /^nstack\/[a-f0-9]{24}$/)
+  const before = await call('actions', { runId: started.id })
+  await denied(
+    'actions',
+    {
+      runId: started.id,
+      nodeId: 'work',
+      action: 'restart',
+      attempt: 2,
+      output: 'stale higher attempt',
+    },
+    /attempt changed/,
+  )
+  assert.deepEqual(await call('actions', { runId: started.id }), before)
+  const restarted = await call('actions', {
+    runId: started.id,
+    nodeId: 'work',
+    action: 'restart',
+    attempt: 1,
+    output: 'Fix the value: use corrected and verify tracked',
+  })
+  assert.equal(restarted.steps.work.attempts, 2)
+  const done = await waitRun(api, started.id)
+  assert.equal(done.task, 'Original task SECRET')
+  assert.equal(done.graph.version, graph.version)
+  assert.equal(done.steps.work.status, 'passed')
+  assert.equal(done.steps.work.attempts, 2)
+  assert.equal(done.steps.work.output, 'fixed with feedback')
+  assert.equal(first.steps.work.status, 'passed')
+  assert.equal(requests().length, 2)
+  assert.equal(requests()[1].attempt, 2)
+  assert.equal(requests()[1].correction, 'Fix the value: use corrected and verify tracked')
+  assert.equal(requests()[1].task, 'Original task SECRET')
+  assert.equal(requests()[1].tracked, 'first\n')
+  const branch2 = (await api(`runs/${started.id}/steps/work/2`)).branch
+  assert.match(branch2, /^nstack\/[a-f0-9]{24}$/)
+  assert.notEqual(branch2, branch1)
+  const followed = await call('follow', { runId: started.id, after: 0 })
+  assert.deepEqual(followed.branches, [
+    { nodeId: 'work', attempt: 1, branch: branch1 },
+    { nodeId: 'work', attempt: 2, branch: branch2 },
+  ])
+  assert.ok(
+    followed.events.some(
+      (event) =>
+        event.nodeId === 'work' &&
+        event.status === 'pending' &&
+        event.correction === 'Fix the value: use corrected and verify tracked',
+    ),
+  )
+  await denied(
+    'actions',
+    {
+      runId: started.id,
+      nodeId: 'work',
+      action: 'restart',
+      attempt: 1,
+      output: 'late stale supervisor',
+    },
+    /attempt changed/,
+  )
+  assert.deepEqual(await call('actions', { runId: started.id }), done)
+})
+
+test('MCP retry rejects a stale explicit attempt and accepts the current one', async (t) => {
+  const { api, url } = await serve(t)
+  const { call, denied } = await connectMcp(t, url)
+  const graph = await api(
+    'graphs',
+    {
+      name: 'Retry stale',
+      nodes: [
+        {
+          id: 'check',
+          label: 'Check',
+          kind: 'test',
+          model: '',
+          prompt: 'contains: impossible',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await api(`graphs/${graph.id}/runs`, { task: 'Check' }, 201)
+  assert.equal(run.status, 'failed')
+  assert.equal(run.steps.check.attempts, 1)
+  await denied(
+    'actions',
+    { runId: run.id, nodeId: 'check', action: 'retry', attempt: 2 },
+    /attempt changed/,
+  )
+  assert.deepEqual(await api(`runs/${run.id}`), run)
+  const retried = await call('actions', {
+    runId: run.id,
+    nodeId: 'check',
+    action: 'retry',
+    attempt: 1,
+  })
+  assert.equal(retried.steps.check.attempts, 2)
+  assert.equal(retried.steps.check.status, 'failed')
+})
+
+test('MCP follow detects an ownerless interrupted running worker without resuming it', async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'graphs-interrupted-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const started = join(work, 'started')
+  const worker = join(work, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const fs = require('node:fs')
+fs.readFileSync(0, 'utf8')
+fs.writeFileSync(${JSON.stringify(started)}, '1')
+setInterval(() => {}, 1000)
+`,
+    { mode: 0o700 },
+  )
+  restoreEnv(t, {
+    NSTACK_GRAPH_WORKERS: JSON.stringify({ local: worker }),
+    NSTACK_REX: undefined,
+    NSTACK_STEP_CWD: undefined,
+    NSTACK_WORKSPACE_ROOT: undefined,
+    NSTACK_WORKSPACE: undefined,
+  })
+  const dir = join(work, 'state')
+  const first = createApp(dir)
+  const server1 = first.listen(0, '127.0.0.1')
+  await once(server1, 'listening')
+  let closed1 = false
+  t.after(() => {
+    if (closed1) return
+    server1.close()
+    first.locals.close()
+  })
+  const url1 = `http://127.0.0.1:${server1.address().port}`
+  async function post(path, body, expected = 200) {
+    const response = await fetch(`${url1}/api/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: url1 },
+      body: JSON.stringify(body),
+    })
+    const value = await response.json()
+    assert.equal(response.status, expected, JSON.stringify(value))
+    return value
+  }
+  const graph = await post(
+    'graphs',
+    {
+      name: 'Interrupted',
+      nodes: [
+        {
+          id: 'work',
+          label: 'Work',
+          kind: 'agent',
+          model: 'local',
+          prompt: 'Block',
+          x: 0,
+          y: 0,
+        },
+      ],
+      edges: [],
+    },
+    201,
+  )
+  const run = await post(`graphs/${graph.id}/runs`, { task: 'Wait' }, 201)
+  assert.equal(run.status, 'running')
+  await waitFor(() => existsSync(started), 'Worker did not start')
+  const cursor = run.events.length
+  await new Promise((resolve) => server1.close(resolve))
+  first.locals.close()
+  closed1 = true
+  const second = createApp(dir)
+  const server2 = second.listen(0, '127.0.0.1')
+  await once(server2, 'listening')
+  t.after(async () => {
+    await new Promise((resolve) => server2.close(resolve))
+    second.locals.close()
+  })
+  const url2 = `http://127.0.0.1:${server2.address().port}`
+  const { call } = await connectMcp(t, url2)
+  const at = Date.now()
+  const result = await call('follow', { runId: run.id, after: cursor, waitMs: 5000 })
+  assert.ok(Date.now() - at < 1000)
+  assert.equal(result.interrupted, true)
+  assert.equal(result.timedOut, false)
+  assert.equal(result.status, 'running')
+  assert.deepEqual(result.active, [
+    { nodeId: 'work', kind: 'agent', status: 'running', attempts: 1 },
+  ])
+  assert.deepEqual(result.events, [])
+  const current = await call('actions', { runId: run.id })
+  assert.equal(current.status, 'running')
+  assert.equal(current.steps.work.status, 'running')
+  assert.equal(current.steps.work.attempts, 1)
 })
 
 test('usage config endpoint exposes validated operator rates and plans', async (t) => {

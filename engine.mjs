@@ -11,9 +11,97 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const kinds = new Set(['agent', 'approval', 'review', 'test', 'note'])
+const terminalStatuses = new Set(['passed', 'failed', 'cancelled'])
+const evidenceLimit = 500
 const text = (value) => typeof value === 'string' && value.trim().length > 0
+const evidence = (value) =>
+  typeof value === 'string' && value.length > evidenceLimit
+    ? `${value.slice(0, evidenceLimit - 1)}…`
+    : typeof value === 'string'
+      ? value
+      : ''
+function privateVariants(value, add) {
+  if (typeof value !== 'string') return
+  const trimmed = value.trim()
+  if (!trimmed) return
+  for (const candidate of new Set([value, trimmed])) {
+    add(candidate)
+    const escaped = JSON.stringify(candidate).slice(1, -1)
+    if (escaped && escaped !== candidate) add(escaped)
+  }
+}
+function followSecrets(run, skills) {
+  const values = new Set()
+  const add = (value) => values.add(value)
+  privateVariants(run.task, add)
+  for (const node of run.graph.nodes) {
+    privateVariants(node.prompt, add)
+    if (containsCheck(node)) privateVariants(node.prompt.trim().slice(9).trim(), add)
+  }
+  for (const plan of Object.values(run.skillPlan ?? {})) {
+    if (!plan?.items?.length) continue
+    let instructions
+    try {
+      instructions = skills.instructions(plan)
+    } catch {
+      return null
+    }
+    for (const { body } of instructions) privateVariants(body, add)
+  }
+  return [...values].sort((a, b) => b.length - a.length)
+}
+const redactionBudget = 64 * 1024 * 1024
+const redactEvidence = (value, secrets, charge) => {
+  if (typeof value !== 'string') return ''
+  if (!value.length) return ''
+  let ends
+  let found = false
+  for (const secret of secrets) {
+    if (!secret || secret.length > value.length) continue
+    if (!charge(value.length)) return '[redacted]'
+    if (!ends) ends = new Uint32Array(value.length)
+    for (let from = 0; ;) {
+      const at = value.indexOf(secret, from)
+      if (at === -1) break
+      if (!charge(secret.length)) return '[redacted]'
+      found = true
+      const end = at + secret.length
+      if (end > ends[at]) ends[at] = end
+      from = at + 1
+    }
+  }
+  if (!found) return evidence(value)
+  let redacted = ''
+  const push = (chunk) => {
+    if (redacted.length <= evidenceLimit) redacted += chunk
+  }
+  let cursor = 0
+  let start = -1
+  let end = 0
+  const flush = () => {
+    push(value.slice(cursor, start))
+    push('[redacted]')
+    cursor = end
+  }
+  for (let index = 0; index < value.length; index++) {
+    const matchEnd = ends[index]
+    if (!matchEnd) continue
+    if (start !== -1 && index <= end) {
+      if (matchEnd > end) end = matchEnd
+      continue
+    }
+    if (start !== -1) flush()
+    if (redacted.length > evidenceLimit) return evidence(redacted)
+    start = index
+    end = matchEnd
+  }
+  if (start !== -1) flush()
+  push(value.slice(cursor))
+  return evidence(redacted)
+}
 const now = () => new Date().toISOString()
 const isModelNode = (node) =>
   Boolean(
@@ -21,6 +109,9 @@ const isModelNode = (node) =>
       node.harness !== 'grokbot' &&
       !['note', 'approval'].includes(node.kind),
   )
+const containsCheck = (node) =>
+  builtinTest(node) && Boolean(node.prompt?.trim().startsWith('contains:'))
+const promptDerivedEvidence = (node) => node?.kind === 'note' || containsCheck(node)
 
 function dependencies(graph) {
   if (
@@ -193,6 +284,16 @@ function timeout(value) {
   return value
 }
 
+function processAlive(pid) {
+  if (!pid) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code !== 'ESRCH'
+  }
+}
+
 function routes(fallback) {
   const config = JSON.parse(process.env.NSTACK_GRAPH_WORKERS ?? '{}')
   if (!config || typeof config !== 'object' || Array.isArray(config))
@@ -272,12 +373,13 @@ function apply(run, { action, nodeId, output = '', attempt }, deps, recover) {
   if (['restart', 'retry'].includes(action) && attempt !== undefined && attempt !== step.attempts)
     throw Error('Run attempt changed. Review the current evidence again.')
   if (action === 'restart' && ['passed', 'failed'].includes(step.status)) {
+    const correction = text(output) ? output : undefined
     const affected = new Set([nodeId])
     for (const id of affected) {
       for (const child of children.get(id)) affected.add(child)
       change(run, id, 'pending', id === nodeId ? output : '', false, 0, {
         restarted: true,
-        ...(id === nodeId && text(output) ? { correction: output } : {}),
+        ...(id === nodeId && correction ? { correction } : {}),
       })
     }
   } else if (action === 'retry' && step.status === 'failed') {
@@ -345,6 +447,7 @@ export function createEngine(dir) {
       patch: page.patch, next: next < page.size ? next : null,
     }
   }
+  const followState = db.prepare('SELECT revision, owner FROM runs WHERE id = ?')
   function cleanWorkspace(run) {
     try {
       workspaces.clean(run)
@@ -625,6 +728,166 @@ export function createEngine(dir) {
         'Call actions with runId, nodeId, attempt, action (pass or fail) and output (evidence or blocker).',
     }
   }
+  function followSnapshot(runId, after) {
+    const saved = row(runId)
+    const run = JSON.parse(saved.data)
+    const cursor = run.events.length
+    if (after !== undefined && after > cursor)
+      throw Error('After exceeds the run event count')
+    const nodes = new Map(run.graph.nodes.map((node) => [node.id, node]))
+    const completed = new Map(
+      run.events
+        .filter((event) => event.nodeId && ['passed', 'failed'].includes(event.status))
+        .map((event) => [
+          `${event.nodeId}:${event.attempts}`,
+          { nodeId: event.nodeId, attempt: event.attempts },
+        ]),
+    )
+    const branchByAttempt = new Map(
+      recordings
+        .listBranches(runId)
+        .filter(({ nodeId, attempt }) => completed.has(`${nodeId}:${attempt}`))
+        .map(({ nodeId, attempt, branch }) => [`${nodeId}:${attempt}`, branch]),
+    )
+    for (const [entry, { nodeId, attempt }] of completed) {
+      if (branchByAttempt.has(entry)) continue
+      const branch = workspaces.savedBranch(run, nodeId, attempt)
+      if (branch) branchByAttempt.set(entry, branch)
+    }
+    const branches = [...completed]
+      .filter(([entry]) => branchByAttempt.has(entry))
+      .map(([entry, { nodeId, attempt }]) => ({
+        nodeId,
+        attempt,
+        branch: branchByAttempt.get(entry),
+      }))
+      .sort((a, b) =>
+        a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : a.attempt - b.attempt,
+      )
+    let secrets
+    let remaining = redactionBudget
+    let exhausted = false
+    const charge = (cost) => {
+      if (exhausted) return false
+      remaining -= cost
+      if (remaining < 0) {
+        exhausted = true
+        return false
+      }
+      return true
+    }
+    const redact = (value) => {
+      if (typeof value !== 'string' || !value) return ''
+      if (exhausted) return '[redacted]'
+      if (secrets === undefined) secrets = followSecrets(run, skills)
+      if (secrets === null) return '[redacted]'
+      return redactEvidence(value, secrets, charge)
+    }
+    const activeSteps = []
+    const waitingSteps = []
+    const results = []
+    for (const node of run.graph.nodes) {
+      const step = run.steps[node.id]
+      const summary = {
+        nodeId: node.id,
+        kind: node.kind,
+        status: step.status,
+        attempts: step.attempts,
+      }
+      if (step.status === 'running') activeSteps.push(summary)
+      if (step.status === 'waiting') waitingSteps.push(summary)
+      if (step.status === 'passed' || step.status === 'failed') {
+        const branch = branchByAttempt.get(`${node.id}:${step.attempts}`)
+        results.push({
+          ...summary,
+          ...(promptDerivedEvidence(node) ? {} : { output: redact(step.output) }),
+          ...(branch ? { branch } : {}),
+        })
+      }
+    }
+    const live = active.get(runId)?.revision === saved.revision
+    const interrupted = run.status === 'running' && !live && !processAlive(saved.owner)
+    const events =
+      after === undefined
+        ? []
+        : run.events.slice(after).map((event, offset) => {
+            const node = event.nodeId ? nodes.get(event.nodeId) : null
+            const kind = node?.kind ?? null
+            const hidden = node && promptDerivedEvidence(node)
+            return {
+              index: after + offset,
+              at: event.at,
+              nodeId: event.nodeId,
+              kind,
+              status: event.status,
+              attempts: event.attempts,
+              ...(event.backup ? { backup: event.backup } : {}),
+              ...(!hidden && typeof event.output === 'string' && event.output
+                ? { output: redact(event.output) }
+                : {}),
+              ...(event.correction ? { correction: redact(event.correction) } : {}),
+            }
+          })
+    const settled =
+      after === undefined ||
+      cursor > after ||
+      terminalStatuses.has(run.status) ||
+      run.status === 'waiting' ||
+      waitingSteps.length > 0 ||
+      interrupted
+    return {
+      settled,
+      result: {
+        cursor,
+        runId: run.id,
+        run: {
+          id: run.id,
+          graphId: run.graphId,
+          runNumber: run.runNumber,
+          version: run.graph.version,
+          status: run.status,
+          createdAt: run.createdAt,
+          updatedAt: run.updatedAt,
+        },
+        status: run.status,
+        interrupted,
+        timedOut: false,
+        active: activeSteps,
+        waiting: waitingSteps,
+        steps: results,
+        events,
+        branches,
+      },
+    }
+  }
+
+  async function follow(runId, { after, waitMs = 20000 } = {}) {
+    let state = followState.get(runId)
+    const first = followSnapshot(runId, after)
+    if (first.settled) return first.result
+    const deadline = Date.now() + waitMs
+    while (true) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        const last = followSnapshot(runId, after)
+        return last.settled ? last.result : { ...last.result, timedOut: true }
+      }
+      await delay(Math.min(100, remaining))
+      const observed = followState.get(runId)
+      const changed =
+        !state ||
+        !observed ||
+        observed.revision !== state.revision ||
+        observed.owner !== state.owner ||
+        (observed.owner !== null && !processAlive(observed.owner))
+      if (!changed && Date.now() < deadline) continue
+      const next = followSnapshot(runId, after)
+      if (next.settled) return next.result
+      if (Date.now() >= deadline) return { ...next.result, timedOut: true }
+      state = observed
+    }
+  }
+
   async function cleanup() {
     const finished = db
       .prepare(
@@ -643,6 +906,7 @@ export function createEngine(dir) {
   return {
     models,
     changes,
+    follow,
     grokHandoff,
     previewSkills: (graph, task, project, source) =>
       skills.plan(graph, task, workspaces.describe(project, source)),

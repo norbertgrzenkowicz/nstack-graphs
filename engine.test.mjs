@@ -1060,3 +1060,41 @@ test('model worker usage persists per attempt across loops, replay and restart',
   assert.deepEqual(stored, run)
   assert.deepEqual(summarizeUsage(stored, {}), beforeClose)
 })
+
+test('follow fails closed when a frozen skill document cannot be loaded', async (t) => {
+  const { dir, open } = fixture(t)
+  const old = process.env.NSTACK_SKILLS_DIR
+  t.after(() => {
+    if (old) process.env.NSTACK_SKILLS_DIR = old
+    else delete process.env.NSTACK_SKILLS_DIR
+  })
+  installSkills(dir)
+  const worker = join(dir, 'worker')
+  writeFileSync(
+    worker,
+    `#!${process.execPath}
+const {skills}=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
+console.log('echo:' + skills[0].body)`,
+    { mode: 0o700 },
+  )
+  const engine = open({ local: worker })
+  const g = graph([['echo', 'agent', 'echo skills', 'local']])
+  g.nodes[0].skills = { mode: 'pinned', pins: ['layout', 'audit'] }
+  const run = await settled(engine, engine.start(g, 'follow frozen skills'))
+  assert.equal(run.status, 'passed')
+  assert.match(run.steps.echo.output, /Private layout instructions/)
+  const db = new DatabaseSync(join(dir, 'runs.sqlite'))
+  assert.equal(
+    db.prepare('DELETE FROM skill_documents WHERE body LIKE ?').run('%Private audit instructions%')
+      .changes,
+    1,
+  )
+  db.close()
+  const followed = await engine.follow(run.id, { after: 0 })
+  assert.equal(followed.steps.find((item) => item.nodeId === 'echo').output, '[redacted]')
+  assert.equal(
+    followed.events.find((event) => event.nodeId === 'echo' && event.status === 'passed').output,
+    '[redacted]',
+  )
+  assert.ok(!JSON.stringify(followed).includes('Private layout instructions'))
+})

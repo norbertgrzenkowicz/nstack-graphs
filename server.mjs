@@ -36,6 +36,12 @@ const action = z
     output: z.string().max(1_000_000).optional(),
   })
   .strict()
+const follow = z
+  .object({
+    after: z.number().int().min(0).optional(),
+    waitMs: z.number().int().min(0).max(25000).optional(),
+  })
+  .strict()
 
 function protect(req, res, next) {
   const host = req.headers.host?.toLowerCase()
@@ -253,6 +259,12 @@ function mcp(store, runs) {
     action.partial().extend({ runId: identifier }),
     ({ runId, ...body }) => (body.action ? runs.action(runId, body) : runs.get(runId)),
   )
+  tool(
+    'follow',
+    'Read compact run progress. With after, wait for new events, waiting, terminal status, interruption or the bounded timeout. Read-only; never retries or starts runs.',
+    follow.extend({ runId: identifier }),
+    ({ runId, ...body }) => runs.follow(runId, body),
+  )
   return server
 }
 
@@ -267,6 +279,17 @@ export function createApp(
   const runs = {
     grokHandoff: (runId, nodeId, attempt) =>
       runCommand(() => engine.grokHandoff(runId, nodeId, attempt)),
+    async follow(runId, body) {
+      identifier.parse(runId)
+      const options = follow.parse(body)
+      try {
+        return await engine.follow(runId, options)
+      } catch (error) {
+        return runCommand(() => {
+          throw error
+        })
+      }
+    },
     async models(harness) {
       if (!harness) return engine.models.info
       try {

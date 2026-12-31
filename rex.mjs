@@ -228,6 +228,9 @@ export function createRecordings(db) {
   const panes = db.prepare(
     'SELECT pane FROM recordings WHERE runId=? AND pane IS NOT NULL ORDER BY rowid DESC',
   )
+  const branchRows = db.prepare(
+    "SELECT nodeId, attempt, branch FROM recordings WHERE runId=? AND branch != '' ORDER BY nodeId, attempt",
+  )
   const put = db.prepare(`INSERT OR REPLACE INTO recordings VALUES (?,?,?,?,?,?,?,?,?)`)
   const forget = db.prepare('UPDATE recordings SET pane=NULL WHERE runId=? AND pane=?')
   function save(request, update) {
@@ -290,5 +293,7 @@ export function createRecordings(db) {
     }
     return layout
   }
-  return { save, previous, get, closePane, retireExited }
+  const listBranches = (runId) =>
+    branchRows.all(runId).map(({ nodeId, attempt, branch }) => ({ nodeId, attempt, branch }))
+  return { save, previous, get, closePane, retireExited, listBranches }
 }

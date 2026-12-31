@@ -5,7 +5,7 @@
   "scripts": {
     "build": "vite build",
     "start": "node server.mjs",
-    "test": "node --test *.test.mjs"
+    "test": "node --import ./test-env.mjs --test *.test.mjs"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.5",
